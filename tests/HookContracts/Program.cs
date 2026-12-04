@@ -1,8 +1,10 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using HookContracts;
 using MemFind;
 using MemFind.Chats;
 using MemFind.Documents;
@@ -16,6 +18,12 @@ using ContextHook = MemFind.PromptHook.ContextHook;
 using Docs = MemFind.Documents.Docs;
 using HistoryInput = MemFind.Usage.HistoryInput;
 using Index = MemFind.Memories.Index;
+
+if (args is ["--bench-transcripts", var corpus])
+{
+    TranscriptBenchmark.Run(corpus);
+    return;
+}
 
 if (args.Length == 2 && args[0] == "--input")
 {
@@ -455,6 +463,7 @@ try
     Check(LockProbe(root) == "acquired", "disposing releases writer lock");
     MetadataContracts(root);
     TranscriptContracts();
+    TranscriptStreamContracts.Run(root);
     HitStorageContracts(root);
     SchemaContracts.Run(root);
     HistoryContracts(root);
@@ -711,7 +720,7 @@ try
     }
     RetrievalContracts.Run(root);
     Console.WriteLine(
-        "PASS: hook format, gates, recency, metadata-only migration, transcript filtering, store locks, context budgets, offline preflight and deadline exit, documents, full text and retrieval ranking"
+        "PASS: hook format, gates, recency, metadata-only migration, transcript filtering and streaming, store locks, context budgets, offline preflight and deadline exit, documents, full text and retrieval ranking"
     );
 }
 finally
@@ -1264,7 +1273,7 @@ static void TranscriptContracts()
         }
     );
     Check(
-        transcript.TryRead(message, 2, true, out var parsed) && parsed.Ts == timestamp,
+        transcript.TryRead(new ReadOnlySequence<byte>(message), 2, true, out var parsed) && parsed.Ts == timestamp,
         "chat uses original message timestamp"
     );
     foreach (var type in new[] { "function_call", "function_call_output", "reasoning" })
@@ -1277,7 +1286,7 @@ static void TranscriptContracts()
                 payload = new { type, text = "Never index tool records" },
             }
         );
-        Check(!transcript.TryRead(tool, 3, true, out _), "Codex tool/reasoning records excluded");
+        Check(!transcript.TryRead(new ReadOnlySequence<byte>(tool), 3, true, out _), "Codex tool/reasoning records excluded");
     }
 
     foreach (
@@ -1302,7 +1311,7 @@ static void TranscriptContracts()
             }
         );
         Check(
-            !transcript.TryRead(imported, 4, true, out _),
+            !transcript.TryRead(new ReadOnlySequence<byte>(imported), 4, true, out _),
             "tool records of an imported Claude session excluded"
         );
     }
@@ -1328,7 +1337,7 @@ static void TranscriptContracts()
         }
     );
     Check(
-        transcript.TryRead(report, 5, true, out _),
+        transcript.TryRead(new ReadOnlySequence<byte>(report), 5, true, out _),
         "subagent report of an imported Claude session kept"
     );
     var claude = JsonSerializer.SerializeToUtf8Bytes(
@@ -1346,9 +1355,9 @@ static void TranscriptContracts()
             },
         }
     );
-    Check(!Chats.TryReadKept(claude, true, out _), "Claude tool result excluded");
+    Check(!ClaudeMessages.TryReadKept(claude, true, out _), "Claude tool result excluded");
 
-    var findings = new string('f', Chats.AssistantMinChars);
+    var findings = new string('f', ClaudeMessages.AssistantMinChars);
 
     byte[] ToolUse(string name, object input)
     {
@@ -1376,7 +1385,7 @@ static void TranscriptContracts()
     }
 
     Check(
-        Chats.TryReadKept(
+        ClaudeMessages.TryReadKept(
             ToolUse(
                 "SubagentHandback",
                 new { message = "VERDICT: no guard blocks the date change. " + findings }
@@ -1389,7 +1398,7 @@ static void TranscriptContracts()
         "subagent handback report indexed"
     );
     Check(
-        Chats.TryReadKept(
+        ClaudeMessages.TryReadKept(
             ToolUse(
                 "StructuredOutput",
                 new
@@ -1405,7 +1414,7 @@ static void TranscriptContracts()
         "structured report indexed as its string values"
     );
     Check(
-        !Chats.TryReadKept(
+        !ClaudeMessages.TryReadKept(
             ToolUse(
                 "Write",
                 new { file_path = "C:\\notes.md", content = "Never index a tool call. " + findings }

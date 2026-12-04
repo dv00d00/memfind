@@ -1,12 +1,9 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO.Pipes;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Microsoft.ML.OnnxRuntime;
 using MemFind.Chats;
 using MemFind.Memories;
 using MemFind.Search;
@@ -15,7 +12,7 @@ using Index = MemFind.Memories.Index;
 namespace MemFind.PromptHook;
 
 /// <summary>Advisory prompt context. Missing data, errors and timeout leave the prompt unchanged.</summary>
-internal static partial class ContextHook
+internal static class ContextHook
 {
     internal const int MaxContext = 3000;
 
@@ -27,20 +24,6 @@ internal static partial class ContextHook
         + "relevant ones before searching the filesystem; source is the second column (memory = curated store, "
         + "chat = main session, agent = subagent transcript whose \"user\" is the brief); chat and agent hits are "
         + "speculative (`memfind show <path:line> -c 3` for context):";
-
-    private const uint DetachedProcess = 0x8;
-    private const uint CreateNewProcessGroup = 0x200;
-
-    private const int PipeInstances = 4;
-
-    // Only reached when the pipe exists, i.e. while every instance is busy.
-    private const int ConnectMs = 100;
-
-    private const int ReplyMs = 1000;
-
-    // Strict: a lone surrogate must not reach the host as U+FFFD and embed a different text.
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly Dictionary<ModelSpec, string> Started = [];
 
     public static int Run(
         string store,
@@ -57,8 +40,9 @@ internal static partial class ContextHook
         var remaining =
             TimeSpan.FromMilliseconds(budgetMs)
             - (DateTime.Now - Process.GetCurrentProcess().StartTime);
+        var deadline = Environment.TickCount64 + (long)remaining.TotalMilliseconds;
         Console.SetError(TextWriter.Null);
-        var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu));
+        var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu, deadline));
         try
         {
             if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result is { } context)
@@ -84,60 +68,11 @@ internal static partial class ContextHook
 
         if (!work.IsCompleted)
         {
-            // A model load may still be inside ONNX Runtime: skip runtime shutdown and unload entirely.
-            try
-            {
-                if (OperatingSystem.IsWindows())
-                {
-                    TerminateProcess(GetCurrentProcess(), 0);
-                }
-                else
-                {
-                    _exit(0);
-                }
-            }
-            catch (Exception)
-            {
-                // A missing libc binding must still end the process with exit code 0.
-            }
-
             Environment.Exit(0);
         }
 
         return 0;
     }
-
-    [LibraryImport("kernel32.dll")]
-    private static partial nint GetCurrentProcess();
-
-    [LibraryImport("kernel32.dll")]
-    private static partial int TerminateProcess(nint process, uint exitCode);
-
-    [LibraryImport("libc")]
-    private static partial void _exit(int status);
-
-    [LibraryImport(
-        "kernel32.dll",
-        EntryPoint = "CreateProcessW",
-        StringMarshalling = StringMarshalling.Utf16
-    )]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CreateProcess(
-        string? application,
-        char[] commandLine,
-        nint processAttributes,
-        nint threadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool inheritHandles,
-        uint flags,
-        nint environment,
-        string? directory,
-        in StartupInfo startup,
-        out ProcessInformation information
-    );
-
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CloseHandle(nint handle);
 
     /// <summary>
     ///     A turn the harness wrote, not the user: a background-task notification or a subagent's report. Claude Code
@@ -157,7 +92,8 @@ internal static partial class ContextHook
         RecencyOptions recency,
         int k,
         bool lexical,
-        bool hostGpu
+        bool hostGpu,
+        long deadline
     )
     {
         // Runs on the work task, so an open stdin is bounded by the caller's deadline.
@@ -188,7 +124,9 @@ internal static partial class ContextHook
             return null;
         }
 
+        var allowLocalQueries = OperatingSystem.IsWindows();
         Embedder.AllowDownloads = false;
+        Embedder.AllowLocalQueries = allowLocalQueries;
         // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
         var query =
             prompt.Length > 2000
@@ -199,16 +137,43 @@ internal static partial class ContextHook
         {
             foreach (var spec in specs)
             {
-                if (Served(spec, query, hostGpu) is { } vector)
+                if (QueryHost.Served(spec, query, hostGpu) is { } vector)
                 {
                     Embedder.QueryVectors[spec] = vector;
                 }
             }
 
-            // Prepared guarantees an index per model, so every load can start now and overlap.
-            foreach (var spec in specs)
+            if (allowLocalQueries)
             {
-                Embedder.Preload(embedders, spec);
+                if (Embedder.QueryVectors.Count < specs.Length)
+                {
+                    // ONNX Runtime writes directly to stderr, including during process exit.
+                    OrtEnv.Instance().EnvLogLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL;
+                }
+
+                // Prepared guarantees an index per model, so every load can start now and overlap.
+                foreach (var spec in specs)
+                {
+                    Embedder.Preload(embedders, spec);
+                }
+            }
+            else
+            {
+                // On Unix, native ONNX shutdown can race a local load when the hook exits.
+                foreach (var spec in specs)
+                {
+                    if (Embedder.QueryVectors.ContainsKey(spec))
+                    {
+                        continue;
+                    }
+
+                    if (QueryHost.Served(spec, query, hostGpu, deadline) is not { } vector)
+                    {
+                        return null;
+                    }
+
+                    Embedder.QueryVectors[spec] = vector;
+                }
             }
 
             // With --fts the BM25 leg only reorders: a hit still needs a model cosine above its floor.
@@ -223,11 +188,12 @@ internal static partial class ContextHook
             {
                 if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
                 {
+                    var fallback = allowLocalQueries ? "local" : "unavailable";
                     File.AppendAllText(
                         log,
                         string.Create(
                             CultureInfo.InvariantCulture,
-                            $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(Embedder.QueryVectors.ContainsKey(s) ? "host" : Started.GetValueOrDefault(s) ?? "local")}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
+                            $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
                         )
                     );
                 }
@@ -236,179 +202,9 @@ internal static partial class ContextHook
         }
     }
 
-    // A host from another exe, other model files, another --threads or device has another name, so the hook never sees it.
-    internal static string PipeName(ModelSpec spec, bool gpu = false)
-    {
-        return $"memfind-{spec.Key}-{Environment.UserName}-{Tag(spec, gpu)}";
-    }
-
-    private static string Tag(ModelSpec spec, bool gpu)
-    {
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind",
-            spec.Name
-        );
-        var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Embedder.QueryThreads);
-        if (gpu)
-        {
-            key.Append("|cuda");
-        }
-
-        foreach (
-            var file in spec
-                .Files.Select(f => Path.Combine(dir, f.File))
-                .Append(Environment.ProcessPath!)
-        )
-        {
-            var info = new FileInfo(file);
-            key.Append('|')
-                .Append(info.Exists ? info.Length : -1)
-                .Append('|')
-                .Append(info.LastWriteTimeUtc.Ticks);
-        }
-
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[
-            ..12
-        ];
-    }
-
-    /// <summary>The query vector from a running `memfind serve` for this model, or null to embed in-process.</summary>
-    private static float[]? Served(ModelSpec spec, string query, bool gpu)
-    {
-        try
-        {
-            var name = PipeName(spec, gpu);
-            // Listing \\.\pipe\ does not open the pipe, so it costs the host no instance.
-            if (!Directory.EnumerateFiles(@"\\.\pipe\", name).Any())
-            {
-                var spawn = Stopwatch.StartNew();
-                // Process.Start always inherits handles, and a host holding the hook's stdout would stall
-                // every prompt; ShellExecute avoids that but costs ~70 ms.
-                var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
-                // Same --threads, so the host lands on this hook's tag; the exe's folder, so it never pins the
-                // hook's working directory.
-                if (
-                    CreateProcess(
-                        null,
-                        string.Create(
-                                CultureInfo.InvariantCulture,
-                                $"\"{Environment.ProcessPath}\" serve --model {spec.Key} --threads {Embedder.QueryThreads}{(gpu ? " --gpu" : "")}\0"
-                            )
-                            .ToCharArray(),
-                        0,
-                        0,
-                        false,
-                        DetachedProcess | CreateNewProcessGroup,
-                        0,
-                        Path.GetDirectoryName(Environment.ProcessPath),
-                        startup,
-                        out var created
-                    )
-                )
-                {
-                    CloseHandle(created.Process);
-                    CloseHandle(created.Thread);
-                    Started[spec] = string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"started({spawn.ElapsedMilliseconds}ms)"
-                    );
-                }
-
-                return null;
-            }
-
-            var text = StrictUtf8.GetBytes(query);
-            using var pipe = new NamedPipeClientStream(
-                ".",
-                name,
-                PipeDirection.InOut,
-                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous
-            );
-            pipe.Connect(ConnectMs);
-            var message = new byte[4 + text.Length];
-            BinaryPrimitives.WriteInt32LittleEndian(message, text.Length);
-            text.CopyTo(message, 4);
-            using var reply = new CancellationTokenSource(ReplyMs);
-            pipe.WriteAsync(message, reply.Token).AsTask().GetAwaiter().GetResult();
-            var bytes = new byte[spec.Dim * sizeof(float)];
-            pipe.ReadExactlyAsync(bytes, reply.Token).AsTask().GetAwaiter().GetResult();
-            return MemoryMarshal.Cast<byte, float>(bytes).ToArray();
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    ///     Holds one model's query session (gemma unless --model names another; on CUDA with --gpu) and answers
-    ///     <see cref="Served" /> until idle for <paramref name="idleMinutes" />.
-    /// </summary>
     public static int Serve(int idleMinutes, ModelSpec spec, bool gpu)
     {
-        var name = PipeName(spec, gpu);
-        // One host per tag; a second one, e.g. from concurrent hooks, leaves quietly.
-        using var single = new Mutex(false, @"Local\" + name);
-        try
-        {
-            if (!single.WaitOne(0))
-            {
-                return 0;
-            }
-        }
-        catch (AbandonedMutexException) { }
-
-        // The hook's own load path, so a served CPU vector matches an in-process one bit for bit.
-        var embedder = Embedder.Load(spec, gpu, true);
-        var last = Environment.TickCount64;
-        for (var i = 0; i < PipeInstances; i++)
-        {
-            new Thread(() =>
-            {
-                var length = new byte[4];
-                while (true)
-                {
-                    try
-                    {
-                        using var pipe = new NamedPipeServerStream(
-                            name,
-                            PipeDirection.InOut,
-                            PipeInstances,
-                            PipeTransmissionMode.Byte,
-                            PipeOptions.CurrentUserOnly
-                        );
-                        pipe.WaitForConnection();
-                        pipe.ReadExactly(length);
-                        var text = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
-                        pipe.ReadExactly(text);
-                        float[] vector;
-                        // EmbedQuery caches its last query and vector on the instance.
-                        lock (embedder)
-                        {
-                            vector = embedder.EmbedQuery(Encoding.UTF8.GetString(text));
-                        }
-
-                        pipe.Write(MemoryMarshal.AsBytes(vector.AsSpan()));
-                        Interlocked.Exchange(ref last, Environment.TickCount64);
-                    }
-                    catch (Exception)
-                    {
-                        // A hook killed at its deadline drops the connection; keep serving.
-                    }
-                }
-            })
-            {
-                IsBackground = true,
-            }.Start();
-        }
-
-        while (Environment.TickCount64 - Interlocked.Read(ref last) < idleMinutes * 60_000L)
-        {
-            Thread.Sleep(10_000);
-        }
-
-        return 0;
+        return QueryHost.Serve(idleMinutes, spec, gpu);
     }
 
     internal static bool Prepared(string cache, string store, ModelSpec[] specs)
@@ -503,9 +299,7 @@ internal static partial class ContextHook
         }
 
         count = 0;
-        foreach (
-            var (row, similarity) in Gated(chats, row => Timestamp(row.Ts), specs, recency, clock)
-        )
+        foreach (var (row, similarity) in Gated(chats, row => Timestamp(row.Ts), specs, recency, clock))
         {
             if (count == k)
             {
@@ -527,14 +321,8 @@ internal static partial class ContextHook
                 continue;
             }
 
-            var date =
-                Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
-            lines.Add(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"  {similarity:0.00}  {row.Source, -6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}"
-                )
-            );
+            var date = Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
+            lines.Add($"  {similarity:0.00}  {row.Source, -6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}");
             count++;
         }
 
@@ -615,37 +403,5 @@ internal static partial class ContextHook
             && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct StartupInfo
-    {
-        public int Size;
-        public nint Reserved,
-            Desktop,
-            Title;
-        public int X,
-            Y,
-            XSize,
-            YSize,
-            XCountChars,
-            YCountChars,
-            FillAttribute,
-            Flags;
-        public short ShowWindow,
-            Reserved2Size;
-        public nint Reserved2,
-            StdInput,
-            StdOutput,
-            StdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessInformation
-    {
-        public nint Process,
-            Thread;
-        public int ProcessId,
-            ThreadId;
     }
 }

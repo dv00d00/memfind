@@ -119,7 +119,7 @@ internal static class ChatIndex
 
         var total = Stopwatch.StartNew();
         var files = roots
-            .SelectMany(path => Chats.Discover(path, includeAgents))
+            .SelectMany(path => TranscriptFiles.Discover(path, includeAgents))
             .Distinct(Paths.Comparer)
             .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
             .OrderBy(path => path, Paths.Comparer)
@@ -166,7 +166,7 @@ internal static class ChatIndex
                     continue;
                 }
 
-                if (info.Length > last.Length && !Transcript.IsCompressed(path))
+                if (info.Length > last.Length && !TranscriptFiles.IsCompressed(path))
                 {
                     work.Add((path, relative, last.Length, last.Lines, info.Length, lastWrite));
                     continue;
@@ -208,7 +208,7 @@ internal static class ChatIndex
             i =>
             {
                 var item = work[i];
-                results[i] = Chats.ParseFile(
+                results[i] = TranscriptIndexing.ParseFile(
                     item.Path,
                     item.Relative,
                     item.From,
@@ -235,7 +235,7 @@ internal static class ChatIndex
                     new ChatFileState
                     {
                         Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path)
+                        Length = TranscriptFiles.IsCompressed(work[i].Path)
                             ? work[i].Length
                             : result.Consumed,
                         Lines = work[i].FromLine + result.Lines,
@@ -253,7 +253,7 @@ internal static class ChatIndex
                     new ChatFileState
                     {
                         Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path)
+                        Length = TranscriptFiles.IsCompressed(work[i].Path)
                             ? work[i].Length
                             : result.Consumed,
                         Lines = work[i].FromLine + result.Lines,

@@ -1,7 +1,8 @@
 # memfind
 
 Semantic search over a Markdown memory store, Codex memory, and local Claude Code and Codex transcripts.
-One NativeAOT executable, no service, no server. Embeddings run locally; model weights are downloaded on first use.
+One NativeAOT executable with an optional local process that keeps a query model loaded between prompts.
+Embeddings run locally, and first use downloads the model weights.
 
 ## Run locally
 
@@ -78,7 +79,7 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
 | `memfind <query words...> --collection <name>` | Search one collection |
 | `memfind context-hook` | Claude Code / Codex UserPromptSubmit hook, JSON on stdin/stdout |
-| `memfind serve` | Keep gemma's query session loaded; `context-hook` asks it over a per-user named pipe, starts one when none is listening, and embeds in-process until it answers |
+| `memfind serve` | Keep gemma's query session loaded; `context-hook` asks it over a per-user named pipe, starts one when none is listening, and uses the hook budget to wait for it on Unix or embed locally on Windows |
 | `memfind --help` | Usage |
 
 Every command takes `--model gemma|gemma2` or a comma list such as `gemma,gemma2`; `gemma` is the default.

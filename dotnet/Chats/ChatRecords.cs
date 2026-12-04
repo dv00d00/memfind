@@ -46,3 +46,26 @@ internal sealed record ChatHit(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         List<HitLeg>? Models
 );
+
+internal struct TranscriptMessage
+{
+    public string Role;
+    public string Model;
+    public string Ts;
+    public string Cwd;
+    public string Session;
+    public string Uuid;
+    public string Text;
+
+    public static TranscriptMessage Empty =>
+        new()
+        {
+            Role = "",
+            Model = "",
+            Ts = "",
+            Cwd = "",
+            Session = "",
+            Uuid = "",
+            Text = "",
+        };
+}

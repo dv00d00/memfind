@@ -130,7 +130,7 @@ internal sealed partial class HistoryInput(
             || (
                 !markdown
                 && !file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
-                && !Transcript.IsCompressed(file)
+                && !TranscriptFiles.IsCompressed(file)
             )
         )
         {

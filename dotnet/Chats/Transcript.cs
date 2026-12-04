@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Text.Json;
-using ZstdSharp;
 
 namespace MemFind.Chats;
 
@@ -15,55 +15,23 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
                 ? "agent"
                 : "chat";
 
-    public static bool IsCompressed(string path)
-    {
-        return path.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase);
-    }
-
-    public static Stream Open(string path)
-    {
-        var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite,
-            1 << 20,
-            FileOptions.SequentialScan
-        );
-        if (!IsCompressed(path))
-        {
-            return stream;
-        }
-
-        try
-        {
-            return new DecompressionStream(stream);
-        }
-        catch
-        {
-            stream.Dispose();
-            throw;
-        }
-    }
-
     public static Transcript Inspect(string path)
     {
         var agent = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             .Any(part => part.Equals("subagents", StringComparison.OrdinalIgnoreCase));
-        using var stream = Open(path);
-        using var reader = new StreamReader(stream);
-        // Rollouts start with session_meta. Bound the header read just like the message reader.
-        var header = new char[65536];
-        var length = 0;
-        int next;
-        while (length < header.Length && (next = reader.Read()) >= 0 && next != '\n')
-        {
-            header[length++] = (char)next;
-        }
+        using var stream = TranscriptFiles.Open(path);
+        var transcript = new Transcript(false, agent, "", "");
+        Jsonl.ReadHeader(stream, 3 * 65536 + 4, line => transcript = InspectHeader(line, agent));
+        return transcript;
+    }
 
+    private static Transcript InspectHeader(ReadOnlySequence<byte> line, bool agent)
+    {
+        var reader = new SequenceReader<byte>(line);
+        reader.IsNext("﻿"u8, advancePast: true);
         try
         {
-            using var document = JsonDocument.Parse(new string(header, 0, length));
+            using var document = JsonDocument.Parse(reader.UnreadSequence);
             var root = document.RootElement;
             if (
                 Get(root, "type") == "session_meta"
@@ -92,81 +60,179 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     }
 
     public bool TryRead(
-        ReadOnlySpan<byte> line,
+        ReadOnlySequence<byte> line,
         long number,
         bool includeAgents,
-        out Chats.Message message
+        out TranscriptMessage message
     )
     {
-        message = Chats.Message.Empty;
+        message = TranscriptMessage.Empty;
         if (Agent && !includeAgents)
         {
             return false;
         }
 
+        var reader = line.IsSingleSegment ? new Utf8JsonReader(line.FirstSpan) : new Utf8JsonReader(line);
         if (!Codex)
         {
-            return Chats.TryReadKept(line, includeAgents, out message);
+            return ClaudeMessages.TryReadKept(reader, includeAgents, out message);
         }
 
         try
         {
-            var reader = new Utf8JsonReader(line);
-            using var document = JsonDocument.ParseValue(ref reader);
-            var root = document.RootElement;
-            if (
-                Get(root, "type") != "response_item"
-                || !root.TryGetProperty("payload", out var payload)
-                || Get(payload, "type") != "message"
-            )
-            {
-                return false;
-            }
-
-            var role = Get(payload, "role");
-            if (
-                role is not ("user" or "assistant")
-                || !payload.TryGetProperty("content", out var content)
-                || content.ValueKind != JsonValueKind.Array
-            )
-            {
-                return false;
-            }
-
-            var texts = new List<string>();
-            foreach (var part in content.EnumerateArray())
-            {
-                if (
-                    Get(part, "type") is "input_text" or "output_text"
-                    && Get(part, "text") is { Length: > 0 } text
-                )
-                {
-                    texts.Add(text);
-                }
-            }
-
-            var body = string.Join("\n\n", texts).Trim();
-            if (body.Length == 0 || ImportedToolRecord(body))
-            {
-                return false;
-            }
-
-            message = new Chats.Message
-            {
-                Role = role,
-                Text = body,
-                Ts = Get(root, "timestamp"),
-                Session = Session,
-                Cwd = Cwd,
-                Uuid = Get(payload, "id") is { Length: > 0 } id ? id : $"{Session}:{number}",
-                Model = "",
-            };
-            return true;
+            return TryReadCodex(ref reader, number, ref message);
         }
         catch (JsonException)
         {
             return false;
         }
+    }
+
+    private bool TryReadCodex(ref Utf8JsonReader reader, long number, ref TranscriptMessage message)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        var response = false;
+        Utf8JsonReader payload = default;
+        Utf8JsonReader timestamp = default;
+        while (ReadProperty(ref reader, out var property))
+        {
+            if (property.ValueTextEquals("type"u8))
+            {
+                response = StringEquals(reader, "response_item"u8);
+            }
+            else if (property.ValueTextEquals("payload"u8))
+            {
+                payload = reader;
+            }
+            else if (property.ValueTextEquals("timestamp"u8))
+            {
+                timestamp = reader;
+            }
+
+            reader.Skip();
+        }
+
+        if (!response || payload.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        var authored = false;
+        Utf8JsonReader role = default;
+        Utf8JsonReader content = default;
+        Utf8JsonReader id = default;
+        while (ReadProperty(ref payload, out var property))
+        {
+            if (property.ValueTextEquals("type"u8))
+            {
+                authored = StringEquals(payload, "message"u8);
+            }
+            else if (property.ValueTextEquals("role"u8))
+            {
+                role = payload;
+            }
+            else if (property.ValueTextEquals("content"u8))
+            {
+                content = payload;
+            }
+            else if (property.ValueTextEquals("id"u8))
+            {
+                id = payload;
+            }
+
+            payload.Skip();
+        }
+
+        if (!authored || content.TokenType != JsonTokenType.StartArray)
+        {
+            return false;
+        }
+
+        var roleName = GetString(role);
+        if (roleName is not ("user" or "assistant"))
+        {
+            return false;
+        }
+
+        var body = ReadCodexContent(ref content);
+        if (body.Length == 0 || ImportedToolRecord(body))
+        {
+            return false;
+        }
+
+        message = new TranscriptMessage
+        {
+            Role = roleName,
+            Text = body,
+            Ts = GetString(timestamp),
+            Session = Session,
+            Cwd = Cwd,
+            Uuid = GetString(id) is { Length: > 0 } uuid ? uuid : $"{Session}:{number}",
+            Model = "",
+        };
+        return true;
+    }
+
+    private static string ReadCodexContent(ref Utf8JsonReader reader)
+    {
+        var texts = new List<string>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+
+            var authored = false;
+            Utf8JsonReader text = default;
+            while (ReadProperty(ref reader, out var property))
+            {
+                if (property.ValueTextEquals("type"u8))
+                {
+                    authored = StringEquals(reader, "input_text"u8) || StringEquals(reader, "output_text"u8);
+                }
+                else if (property.ValueTextEquals("text"u8))
+                {
+                    text = reader;
+                }
+
+                reader.Skip();
+            }
+
+            if (authored && GetString(text) is { Length: > 0 } value)
+            {
+                texts.Add(value);
+            }
+        }
+
+        return string.Join("\n\n", texts).Trim();
+    }
+
+    internal static bool ReadProperty(ref Utf8JsonReader reader, out Utf8JsonReader property)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName)
+        {
+            property = default;
+            return false;
+        }
+
+        property = reader;
+        return reader.Read();
+    }
+
+    private static bool StringEquals(Utf8JsonReader reader, ReadOnlySpan<byte> value)
+    {
+        return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals(value);
+    }
+
+    private static string GetString(Utf8JsonReader reader)
+    {
+        return reader.TokenType == JsonTokenType.String ? reader.GetString() ?? "" : "";
     }
 
     /// <summary>

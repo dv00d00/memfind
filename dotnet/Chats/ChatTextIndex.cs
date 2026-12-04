@@ -77,7 +77,7 @@ internal static class ChatTextIndex
         }
 
         var files = roots
-            .SelectMany(path => Chats.Discover(path, includeAgents))
+            .SelectMany(path => TranscriptFiles.Discover(path, includeAgents))
             .Distinct(Paths.Comparer)
             .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
             .OrderBy(path => path, Paths.Comparer)
@@ -105,7 +105,7 @@ internal static class ChatTextIndex
                     continue;
                 }
 
-                if (info.Length > old.Length && !Transcript.IsCompressed(path))
+                if (info.Length > old.Length && !TranscriptFiles.IsCompressed(path))
                 {
                     work.Add((full, old.Length, old.Lines, info.Length, lastWrite, false));
                     continue;
@@ -138,7 +138,7 @@ internal static class ChatTextIndex
                 part.Count,
                 new ParallelOptions { MaxDegreeOfParallelism = Embedder.Threads },
                 i =>
-                    results[i] = Chats.ParseFile(
+                    results[i] = TranscriptIndexing.ParseFile(
                         part[i].Path,
                         part[i].Path,
                         part[i].From,
@@ -208,7 +208,7 @@ internal static class ChatTextIndex
 
                 items += result.Items.Count;
                 state.Parameters["$p"].Value = w.Path;
-                state.Parameters["$len"].Value = Transcript.IsCompressed(w.Path)
+                state.Parameters["$len"].Value = TranscriptFiles.IsCompressed(w.Path)
                     ? w.Length
                     : result.Consumed;
                 state.Parameters["$lines"].Value = w.FromLine + result.Lines;

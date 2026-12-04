@@ -90,6 +90,7 @@ internal sealed class Embedder : IDisposable
     }
 
     public static bool AllowDownloads { get; set; } = true;
+    internal static bool AllowLocalQueries { get; set; } = true;
 
     /// <summary>Intra-op threads per session and the degree of parallelism used while parsing.</summary>
     public static int Threads { get; set => field = QueryThreads = Math.Max(1, value); } = Math.Max(1, Environment.ProcessorCount / 2);
@@ -160,6 +161,11 @@ internal sealed class Embedder : IDisposable
 
     public static Embedder Load(ModelSpec spec, bool gpu = false, bool query = false)
     {
+        if (query && !AllowLocalQueries)
+        {
+            throw new InvalidOperationException($"The query host did not supply a vector for {spec.Key}.");
+        }
+
         var root = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "memfind"

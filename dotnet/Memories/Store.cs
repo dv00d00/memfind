@@ -1,3 +1,4 @@
+using MemFind.Search;
 using System.Text.RegularExpressions;
 
 namespace MemFind.Memories;
@@ -136,7 +137,7 @@ internal static class Store
                 var text = string.Join('\n', lines.GetRange(start, end - start)).Trim();
                 // A long single line can still exceed the model window.
                 var offset = 0;
-                foreach (var chunk in Chats.Chats.Chunk(text, 1))
+                foreach (var chunk in TextChunks.Split(text, 1))
                 {
                     var position = text.IndexOf(chunk, offset, StringComparison.Ordinal);
                     var line = start + 1 + text.AsSpan(0, position).Count('\n');
