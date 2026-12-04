@@ -7,6 +7,7 @@
     <AssemblyName>MemFind.HookContracts</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../fixtures/*.zst" Link="fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../dotnet/memfind.csproj" />
   </ItemGroup>
 </Project>

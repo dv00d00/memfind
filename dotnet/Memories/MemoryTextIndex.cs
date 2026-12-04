@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 namespace MemFind.Memories;
 
 /// <summary>
-///     Full-text (FTS5, BM25) rows for memories in memfind.db, next to their vector files. Memory notes
+///     Full-text (FTS5, BM25) rows for memories in memfind.db, alongside their vectors. Memory notes
 ///     are indexed with their whole body (the vectors only see title, description and index hook).
 /// </summary>
 internal static class MemoryTextIndex

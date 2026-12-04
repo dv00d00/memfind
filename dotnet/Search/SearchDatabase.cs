@@ -4,15 +4,11 @@ using Microsoft.Data.Sqlite;
 
 namespace MemFind.Search;
 
-/// <summary>
-///     The store's SQLite file, <c>.memfind/memfind.db</c>: full-text (FTS5) rows for memories and chats, and the
-///     document collections with their passages, full-text rows and vectors. Memory and chat vectors stay in their
-///     own files. WAL mode, so a search keeps reading the last committed state while an index writes.
-/// </summary>
+/// <summary>The WAL database for model vectors, source anchors, full-text indexes and document collections.</summary>
 internal static class SearchDatabase
 {
     /// <summary>Layout of memfind.db; older versioned databases are rebuilt by <c>index</c>.</summary>
-    public const int SchemaVersion = 2;
+    public const int SchemaVersion = 3;
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
@@ -122,6 +118,7 @@ internal static class SearchDatabase
         {
             connection.Open();
             Db.Exec(connection, $"PRAGMA busy_timeout = {busyMs}");
+            Db.Exec(connection, "PRAGMA mmap_size = 1073741824");
             if (write)
             {
                 // 16 KB pages hold five 768-dimension vectors each; the size only takes on a file without tables.
@@ -144,7 +141,13 @@ internal static class SearchDatabase
     {
         using var transaction = db.BeginTransaction();
         var version = SqliteSchema.ReadVersion(db, SchemaVersion);
-        if (version > 0 && version < SchemaVersion)
+        if (version == SchemaVersion)
+        {
+            transaction.Commit();
+            return;
+        }
+
+        if (version == 1)
         {
             Console.Error.WriteLine(
                 $"Rebuilding search index schema {version} for schema {SchemaVersion}."
@@ -154,6 +157,10 @@ internal static class SearchDatabase
 
         // Some v2 stores predate the settings table; CREATE IF NOT EXISTS preserves their index.
         SqliteSchema.Apply(db, "search-v2");
+        SqliteSchema.Apply(db, "memory-v3");
+        SqliteSchema.Apply(db, "chat-v3");
+        SqliteVectors.Load(db);
+        SqliteSchema.Apply(db, "search-v3");
         transaction.Commit();
     }
 

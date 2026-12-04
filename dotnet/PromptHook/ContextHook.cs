@@ -209,10 +209,13 @@ internal static class ContextHook
 
     internal static bool Prepared(string cache, string store, ModelSpec[] specs)
     {
-        return specs.All(spec =>
-            spec.Files.All(file => Ready(Path.Combine(cache, spec.Name, file.File)))
-            && (Ready(Index.PathFor(store, spec)) || Ready(ChatIndex.VecPath(store, spec)))
-        );
+        if (!SearchDatabase.Exists(store) || specs.Any(spec => spec.Files.Any(file => !Ready(Path.Combine(cache, spec.Name, file.File)))))
+        {
+            return false;
+        }
+
+        using var db = SearchDatabase.Open(store, false);
+        return SearchDatabase.Ready(db) && specs.All(spec => Index.Ready(db, spec) || ChatIndex.Ready(db, spec));
     }
 
     private static bool Ready(string file)

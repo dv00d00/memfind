@@ -609,8 +609,7 @@ static void Usage()
 
         Models: embeddinggemma-300m (768-dim, int8, the default) and embeddinggemma-2
         (768-dim, int8), cached in local app data/memfind/, downloaded from
-        huggingface.co on first use. Each keeps its own index files, with a .gemma or
-        .gemma2 suffix. --model gemma,gemma2 searches each and fuses the two rankings (RRF),
+        huggingface.co on first use. SQLite stores each model's vectors in memfind.db. --model gemma,gemma2 searches each and fuses the two rankings (RRF),
         printing the fused score. Indexing reads both Claude and Codex session roots unless --sources narrows it.
 
         Examples:

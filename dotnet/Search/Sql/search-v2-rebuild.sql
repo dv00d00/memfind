@@ -7,5 +7,5 @@ DROP TABLE IF EXISTS doc_fts;
 DROP TABLE IF EXISTS doc_vec;
 DROP TABLE IF EXISTS doc_passages;
 DROP TABLE IF EXISTS doc_files;
-DROP TABLE IF EXISTS collections;
+-- Collection roots are user registrations and cannot be recovered by indexing.
 DROP TABLE IF EXISTS settings;

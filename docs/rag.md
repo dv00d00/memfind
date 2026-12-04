@@ -23,7 +23,7 @@ hooks pass `--model gemma`.
 - **GPU.** CUDA batches hold 16 sequences: at 64, the 8 GB card overflowed and fell from 69 to 16.5
   passages/s. A failed `--gpu` prints `WARNING:` with every missing DLL, then indexes on the CPU, much
   more slowly.
-- **Hook:** vectors only by default, no SQLite opened. On 2026-11-26, with `bge` + `gemma`, 256 of 256
+- **Hook:** SQLite vector search by default. On 2026-11-26, with `bge` + `gemma`, 256 of 256
   replayed outputs were byte-identical to the baseline exe. `context-hook --fts` adds the BM25 leg as a
   reordering only; every hit still needs its model cosine above the floor.
 
@@ -37,28 +37,16 @@ memfind <query> --collection medicare
 
 ## Storage
 
-One SQLite file, `<store>\.memfind\memfind.db`, in WAL mode with 16 KB pages, schema 2. It holds the
-document tables (`collections`, `doc_files`, `doc_passages`, `doc_fts`, `doc_vec`) and the full text of
-memories (`memory_fts`) and chats (`chat_fts`, `chat_rows`, `chat_files`).
-
-Memory and chat **vectors stay in their files** (`index*.json`, memory-mapped `chats*.vec`). The hook's
-hot path is unchanged, and nothing needs migrating. Readers wait at most 200 ms on a lock; after that the
-BM25 leg is dropped. Document vectors started in a WITHOUT ROWID table: 578 MB for 28.5k passages and
-three models. Moving them to a rowid table with 16 KB pages brought that to 210 MB (gemma2 only) and
-279 MB (with bge added) for 40.7k passages.
+Schema v3 stores normalized float32 memory, chat and document vectors in the store's `.memfind/memfind.db`.
+SQLite Vector performs exact cosine search, and SQLite FTS5 supplies BM25. Chat rows carry the transcript anchor
+and reference their source checkpoint. A transaction publishes a model's updated vectors, anchors and checkpoints together.
 
 The FTS tokenizer is `unicode61 remove_diacritics 2`. With BM25 alone, a correct passage reached the top 10
 for 8 of the 10 queries; with porter for 7; with trigram for 6, at 6.6 times the index size.
 
-**Migration** is one command: the next `memfind index` creates `memfind.db` and parses the chat full text
-(18.8 s for 96,390 chunks; 105 MB with the memories).
-
-**Model switch.**
-
-1. Build beside the old files: `memfind index --model gemma2 --gpu` writes `*.gemma2.*` next to `*.gemma.*`.
-2. Change the hook's `--model` when that is done.
-3. Never use `--rebuild` for a switch. It truncates `chats.vec` first, and the hook then has no chats until
-   the re-embed ends.
+Run `memfind index` to upgrade an existing store. The v2 migration preserves registered collections and document vectors.
+Memory vectors with matching hashes are reusable. Rebuilding chat vectors from source gives each embedding a verified anchor.
+To switch models, build the new model with `memfind index --model gemma2 --gpu`, then change the hook's model once the build completes.
 
 ## The model decision
 

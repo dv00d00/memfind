@@ -1,13 +1,11 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
-using SQLitePCL;
 
 namespace MemFind.Documents;
 
@@ -762,56 +760,26 @@ internal static class DocIndex
         int n
     )
     {
-        var sql = collection is null
-            ? "SELECT passage_id, v FROM doc_vec WHERE model = ?1"
-            : "SELECT v.passage_id, v.v FROM doc_vec v JOIN doc_passages p ON p.id = v.passage_id WHERE v.model = ?1 AND p.collection = ?2";
-        var db = c.Handle!;
-        if (raw.sqlite3_prepare_v2(db, sql, out var stmt) != raw.SQLITE_OK)
+        SqliteVectors.Initialize(c, "doc_vec", "v", spec.Dim);
+        using var command = Db.Command(c, """
+            SELECT d.passage_id, 1.0 - s.distance
+            FROM vector_full_scan('doc_vec', 'v', $query) AS s
+            JOIN doc_vec AS d ON d.id = s.rowid
+            JOIN doc_passages AS p ON p.id = d.passage_id
+            WHERE d.model = $model AND ($collection IS NULL OR p.collection = $collection)
+            ORDER BY s.distance, d.passage_id
+            LIMIT $limit
+            """,
+            ("$query", MemoryMarshal.AsBytes(q.AsSpan()).ToArray()), ("$model", spec.Name),
+            ("$collection", collection), ("$limit", n));
+        using var reader = command.ExecuteReader();
+        var ranked = new List<(long, float)>();
+        while (reader.Read())
         {
-            throw new InvalidOperationException(raw.sqlite3_errmsg(db).utf8_to_string());
+            ranked.Add((reader.GetInt64(0), reader.GetFloat(1)));
         }
 
-        var top = new PriorityQueue<long, float>();
-        try
-        {
-            raw.sqlite3_bind_text(stmt, 1, spec.Name);
-            if (collection is not null)
-            {
-                raw.sqlite3_bind_text(stmt, 2, collection);
-            }
-
-            while (raw.sqlite3_step(stmt) == raw.SQLITE_ROW)
-            {
-                var blob = raw.sqlite3_column_blob(stmt, 1);
-                if (blob.Length != spec.Dim * sizeof(float))
-                {
-                    continue;
-                }
-
-                var score = TensorPrimitives.Dot(q.AsSpan(), MemoryMarshal.Cast<byte, float>(blob));
-                if (top.Count < n)
-                {
-                    top.Enqueue(raw.sqlite3_column_int64(stmt, 0), score);
-                }
-                else if (top.TryPeek(out _, out var lowest) && score > lowest)
-                {
-                    top.EnqueueDequeue(raw.sqlite3_column_int64(stmt, 0), score);
-                }
-            }
-        }
-        finally
-        {
-            raw.sqlite3_finalize(stmt);
-        }
-
-        var list = new List<(long, float)>(top.Count);
-        while (top.TryDequeue(out var id, out var score))
-        {
-            list.Add((id, score));
-        }
-
-        list.Reverse();
-        return list;
+        return ranked;
     }
 
     /// <summary>BM25 top n; the heading column (title and heading path) weighs twice the body.</summary>

@@ -3,29 +3,43 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using MemFind.Search;
+using Microsoft.Data.Sqlite;
 
 namespace MemFind.Memories;
 
 internal static class Index
 {
-    private static readonly Dictionary<string, IndexFile?> Loaded = new(StringComparer.Ordinal);
-
-    /// <summary>The memory index at <paramref name="path" />, read once per process.</summary>
-    private static IndexFile? Load(string path)
-    {
-        if (!Loaded.TryGetValue(path, out var index))
-        {
-            Loaded[path] = index = File.Exists(path)
-                ? JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)
-                : null;
-        }
-
-        return index;
-    }
-
+    /// <summary>Legacy JSON, read only by an indexing run that migrates this model.</summary>
     public static string PathFor(string root, ModelSpec spec)
     {
         return Path.Combine(root, ".memfind", $"index{spec.Suffix}.json");
+    }
+
+    public static bool Ready(string root, ModelSpec spec)
+    {
+        if (!SearchDatabase.Exists(root))
+        {
+            return false;
+        }
+
+        using var db = SearchDatabase.Open(root, false, 200);
+        return Ready(db, spec);
+    }
+
+    public static bool Ready(SqliteConnection db, ModelSpec spec)
+    {
+        return SearchDatabase.Ready(db) && MemoryVectors.Ready(db, spec);
+    }
+
+    public static (int Count, string Model, long VectorBytes) Stats(string root, ModelSpec spec)
+    {
+        if (!SearchDatabase.Exists(root))
+        {
+            return (0, "(none)", 0);
+        }
+
+        using var db = SearchDatabase.Open(root, false, 200);
+        return SearchDatabase.Ready(db) ? MemoryVectors.Stats(db, spec) : (0, "(none)", 0);
     }
 
     public static int Build(string root, ModelSpec spec, bool gpu, TranscriptSources sources)
@@ -39,9 +53,10 @@ internal static class Index
         var sw = Stopwatch.StartNew();
         var docs = Store.Parse(root, sources);
 
-        var path = PathFor(root, spec);
-        var old = LoadExisting(path);
-        var reusable = BuildReusable(old, spec);
+        var path = SearchDatabase.PathFor(root);
+        using var db = SearchDatabase.Open(root, true);
+        var persisted = MemoryVectors.Load(db, spec);
+        var reusable = BuildReusable(persisted ?? LoadLegacy(PathFor(root, spec)), spec);
 
         var items = new List<IndexItem>(docs.Count);
         var pending = new List<(int Index, string Text)>();
@@ -103,11 +118,7 @@ internal static class Index
             }
         }
 
-        var dir = Path.Combine(root, ".memfind");
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, ".gitignore"), "*\n");
-
-        if (pending.Count == 0 && old is not null && SameItems(old.Items, items))
+        if (pending.Count == 0 && persisted is not null && SameItems(persisted.Items, items))
         {
             sw.Stop();
             Console.Error.WriteLine($"memories unchanged ({items.Count}) -> {path}");
@@ -122,9 +133,7 @@ internal static class Index
             Items = items,
         };
 
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(index, Ctx.Default.IndexFile));
-        File.Move(tmp, path, true);
+        MemoryVectors.Replace(db, spec, index);
 
         sw.Stop();
         Console.Error.WriteLine(
@@ -133,7 +142,7 @@ internal static class Index
         return 0;
     }
 
-    private static IndexFile? LoadExisting(string path)
+    private static IndexFile? LoadLegacy(string path)
     {
         if (!File.Exists(path))
         {
@@ -164,7 +173,7 @@ internal static class Index
         var map = new Dictionary<(string, string), IndexItem>();
         foreach (var item in old.Items)
         {
-            if (item.TextHash.Length > 0)
+            if (item.TextHash.Length > 0 && item.Vec.Length == spec.Dim)
             {
                 map.TryAdd((item.File, item.TextHash), item);
             }
@@ -207,34 +216,22 @@ internal static class Index
     }
 
     private static List<(IndexItem Item, float Score)>? Rank(
-        string root,
+        SqliteConnection? db,
         ModelSpec spec,
         string query,
         int k,
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
-        var path = PathFor(root, spec);
-        if (File.Exists(path))
-        {
-            Embedder.Preload(embedders, spec);
-        }
-
-        var index = Load(path);
-
-        if (index is null || index.Items.Count == 0)
+        if (db is null || !Ready(db, spec))
         {
             Console.Error.WriteLine($"no {spec.Key} index — run: memfind index --model {spec.Key}");
             return null;
         }
 
-        var q = Embedder.QueryVector(embedders, ModelSpec.ByName(index.Model) ?? spec, query);
-
-        return index
-            .Items.Select(item => (Item: item, Score: Dot(q, item.Vec)))
-            .OrderByDescending(h => h.Score)
-            .Take(k)
-            .ToList();
+        Embedder.Preload(embedders, spec);
+        var vector = Embedder.QueryVector(embedders, spec, query);
+        return MemoryVectors.Rank(db, spec, vector, k);
     }
 
     public static int Search(
@@ -305,9 +302,11 @@ internal static class Index
     )
     {
         var text = lexical ? MemoryTextIndex.Search(root, query, 3 * k) : [];
+        using var db = SearchDatabase.Exists(root) ? SearchDatabase.Open(root, false, 200) : null;
+        using var transaction = db?.BeginTransaction(deferred: true);
         if (specs.Length == 1 && text.Count == 0)
         {
-            return Rank(root, specs[0], query, k, embedders)
+            return Rank(db, specs[0], query, k, embedders)
                 ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null))
                 .ToList();
         }
@@ -317,7 +316,7 @@ internal static class Index
 
         foreach (var spec in specs)
         {
-            var hits = Rank(root, spec, query, 3 * k, embedders);
+            var hits = Rank(db, spec, query, 3 * k, embedders);
             if (hits is null)
             {
                 continue;
@@ -341,17 +340,10 @@ internal static class Index
         if (text.Count > 0)
         {
             // A full-text hit joins the fusion through the vector index's own item for that file and line.
-            var items = new Dictionary<(string File, int Line), IndexItem>();
-            foreach (var spec in specs)
-            foreach (var item in Load(PathFor(root, spec))?.Items ?? [])
-            {
-                items.TryAdd((item.File, item.Line), item);
-            }
-
             for (var rank = 1; rank <= text.Count; rank++)
             {
                 var (file, line, score) = text[rank - 1];
-                if (!items.TryGetValue((file, line), out var item))
+                if (MemoryVectors.Find(db!, specs, file, line) is not { } item)
                 {
                     continue;
                 }
@@ -367,18 +359,6 @@ internal static class Index
             .Take(k)
             .Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)h.Legs))
             .ToList();
-    }
-
-    private static float Dot(float[] a, float[] b)
-    {
-        var n = Math.Min(a.Length, b.Length);
-        float sum = 0;
-        for (var i = 0; i < n; i++)
-        {
-            sum += a[i] * b[i];
-        }
-
-        return sum;
     }
 
     private static string Truncate(string s, int max)

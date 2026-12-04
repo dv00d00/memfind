@@ -36,6 +36,36 @@ internal static class SchemaContracts
             );
         }
 
+        using (var search = new SqliteConnection("Data Source=:memory:"))
+        {
+            search.Open();
+            SearchDatabase.PrepareSchema(search);
+            Db.Exec(search, "INSERT INTO collections VALUES('guides', '/manuals', '2026-01-01'); PRAGMA user_version = 1");
+            SearchDatabase.PrepareSchema(search);
+            if (Db.Scalar(search, "SELECT root FROM collections WHERE name = 'guides'") as string != "/manuals")
+            {
+                throw new InvalidDataException("Rebuilding derived tables must preserve registered collection roots.");
+            }
+        }
+
+        using (var search = new SqliteConnection("Data Source=:memory:"))
+        {
+            search.Open();
+            SqliteSchema.Apply(search, "search-v2");
+            Db.Exec(search, """
+                INSERT INTO collections VALUES('existing','/old-root','2026-01-01');
+                INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0102');
+                PRAGMA user_version = 2;
+                """);
+            SearchDatabase.PrepareSchema(search);
+            if (!SearchDatabase.Ready(search) || Db.Scalar(search,"SELECT hex(v) FROM doc_vec WHERE passage_id=5") as string != "0102"
+                || Db.Scalar(search,"SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
+                || Db.Scalar(search,"SELECT sqlite_version()") as string != "3.54.1"
+                || Db.Scalar(search,"SELECT vector_version()") as string != "1.2.0")
+            {
+                throw new InvalidDataException("v2 upgrade must retain documents and registrations and load the pinned vector runtime.");
+            }
+        }
         Db.Exec(db, "PRAGMA user_version = 100");
         foreach (var prepare in new[] { HitLog.PrepareSchema, SearchDatabase.PrepareSchema })
         {

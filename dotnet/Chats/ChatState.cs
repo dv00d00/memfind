@@ -1,45 +1,21 @@
-﻿using System.Text.Json.Serialization;
-
 namespace MemFind.Chats;
 
 internal sealed class ChatState
 {
-    [JsonPropertyName("model")]
-    public string Model { get; set; } = "";
-
-    [JsonPropertyName("dim")]
-    public int Dim { get; set; }
-
-    [JsonPropertyName("metaVersion")]
-    public int MetaVersion { get; set; }
-
-    [JsonPropertyName("includeAgents")]
-    public bool IncludeAgents { get; set; }
-
-    [JsonPropertyName("sources")]
-    public TranscriptSources Sources { get; set; } = TranscriptSources.All;
-
-    [JsonPropertyName("files")]
-    public List<ChatFileState> Files { get; set; } = [];
+    public string Model { get; init; } = "";
+    public int Dim { get; init; }
+    public bool IncludeAgents { get; init; }
+    public TranscriptSources Sources { get; init; } = TranscriptSources.All;
+    public List<ChatFileState> Files { get; } = [];
 }
 
-internal sealed class ChatFileState
-{
-    [JsonPropertyName("path")]
-    public string Path { get; set; } = "";
-
-    [JsonPropertyName("length")]
-    public long Length { get; set; }
-
-    [JsonPropertyName("lines")]
-    public long Lines { get; set; }
-
-    [JsonPropertyName("lastWriteUtc")]
-    public string LastWriteUtc { get; set; } = "";
-
-    [JsonPropertyName("itemsFrom")]
-    public long ItemsFrom { get; set; }
-
-    [JsonPropertyName("itemsCount")]
-    public int ItemsCount { get; set; }
-}
+internal sealed record ChatFileState(
+    long Id,
+    string Path,
+    long FileSize,
+    long Length,
+    long Lines,
+    string LastWriteUtc,
+    byte[] PrefixHash,
+    int ItemsCount
+);

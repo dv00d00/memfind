@@ -1,49 +1,115 @@
 using System.Buffers;
 using System.Diagnostics;
-using System.IO.MemoryMappedFiles;
-using System.Numerics.Tensors;
+using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using MemFind.Search;
+using Microsoft.Data.Sqlite;
 
 namespace MemFind.Chats;
 
 internal static class ChatIndex
 {
-    /// <summary>Layout of chats.meta.jsonl; a lower value in chats.state.json is refused at search time.</summary>
-    public const int MetaVersion = 3;
-
-    public static string Dir(string root)
-    {
-        return Path.Combine(root, ".memfind");
-    }
-
-    public static string VecPath(string root, ModelSpec spec)
-    {
-        return Path.Combine(Dir(root), $"chats{spec.Suffix}.vec");
-    }
-
-    public static string MetaPath(string root, ModelSpec spec)
-    {
-        return Path.Combine(Dir(root), $"chats{spec.Suffix}.meta.jsonl");
-    }
-
-    public static string StatePath(string root, ModelSpec spec)
-    {
-        return Path.Combine(Dir(root), $"chats{spec.Suffix}.state.json");
-    }
+    private const int ReaderBusyMs = 200;
+    private const int HashBytes = 32;
 
     public static ChatState LoadState(string root, ModelSpec spec)
     {
-        var path = StatePath(root, spec);
-        if (!File.Exists(path))
+        if (!SearchDatabase.Exists(root))
         {
             return new ChatState();
         }
 
-        return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.ChatState)
-               ?? new ChatState();
+        using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
+        return SearchDatabase.Ready(db) ? LoadState(db, spec) : new ChatState();
+    }
+
+    private static ChatState LoadState(SqliteConnection db, ModelSpec spec)
+    {
+        ChatState state;
+        using (var command = Db.Command(db, """
+            SELECT dim, include_agents, sources FROM chat_vector_models WHERE model = $model
+            """, ("$model", spec.Name)))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read())
+            {
+                return new ChatState();
+            }
+
+            state = new ChatState
+            {
+                Model = spec.Name,
+                Dim = reader.GetInt32(0),
+                IncludeAgents = reader.GetBoolean(1),
+                Sources = (TranscriptSources)reader.GetInt32(2),
+            };
+        }
+
+        using var files = Db.Command(db, """
+            SELECT id, path, file_size, length, lines, last_write, prefix_hash, items_count
+            FROM chat_vector_files WHERE model = $model ORDER BY id
+            """, ("$model", spec.Name));
+        using var rows = files.ExecuteReader();
+        while (rows.Read())
+        {
+            state.Files.Add(new ChatFileState(
+                rows.GetInt64(0),
+                rows.GetString(1),
+                rows.GetInt64(2),
+                rows.GetInt64(3),
+                rows.GetInt64(4),
+                rows.GetString(5),
+                (byte[])rows.GetValue(6),
+                rows.GetInt32(7)
+            ));
+        }
+
+        return state;
+    }
+
+    public static bool Ready(string root, ModelSpec spec)
+    {
+        if (!SearchDatabase.Exists(root))
+        {
+            return false;
+        }
+
+        using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
+        return Ready(db, spec);
+    }
+
+    public static bool Ready(SqliteConnection db, ModelSpec spec)
+    {
+        return SearchDatabase.Ready(db) && (long)Db.Scalar(db, """
+            SELECT EXISTS (
+                SELECT 1 FROM chat_vector_files f
+                JOIN chat_vector_models m ON m.model = f.model
+                WHERE f.model = $model AND m.dim = $dim AND f.items_count > 0
+            )
+            """, ("$model", spec.Name), ("$dim", spec.Dim))! != 0;
+    }
+
+    public static (long Items, long VectorBytes) Stats(string root, ModelSpec spec)
+    {
+        if (!SearchDatabase.Exists(root))
+        {
+            return (0, 0);
+        }
+
+        using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
+        if (!SearchDatabase.Ready(db))
+        {
+            return (0, 0);
+        }
+
+        var items = (long)Db.Scalar(db, """
+            SELECT COALESCE(SUM(f.items_count), 0) FROM chat_vector_files f
+            JOIN chat_vector_models m ON m.model = f.model
+            WHERE f.model = $model AND m.dim = $dim
+            """, ("$model", spec.Name), ("$dim", spec.Dim))!;
+        return (items, items * spec.Dim * sizeof(float));
     }
 
     public static int Build(
@@ -72,477 +138,358 @@ internal static class ChatIndex
             return 1;
         }
 
-        var dir = Dir(root);
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, ".gitignore"), "*\n");
-
-        var vectorBytes = spec.Dim * sizeof(float);
-        var state = rebuild ? new ChatState() : LoadState(root, spec);
-
-        if (
-            state.Files.Count > 0
-            && (
-                state.Model != spec.Name
-                || state.IncludeAgents != includeAgents
-                || state.Sources != sources
-                || state.MetaVersion != MetaVersion
-            )
-        )
+        var total = Stopwatch.StartNew();
+        using var db = SearchDatabase.Open(root, true);
+        var state = LoadState(db, spec);
+        if (state.Model.Length > 0 && (state.Dim != spec.Dim
+            || state.IncludeAgents != includeAgents || state.Sources != sources))
         {
             Console.Error.WriteLine(
                 $"chats index was built with model={state.Model} includeAgents={state.IncludeAgents} "
-                    + $"sources={state.Sources} metaVersion={state.MetaVersion} — rebuilding"
+                    + $"sources={state.Sources} — rebuilding"
             );
             rebuild = true;
-            state = new ChatState();
         }
 
-        state.Model = spec.Name;
-        state.Dim = spec.Dim;
-        state.IncludeAgents = includeAgents;
-        state.Sources = sources;
-        state.MetaVersion = MetaVersion;
-
-        if (rebuild)
-        {
-            state.Files.Clear();
-            if (File.Exists(VecPath(root, spec)))
-            {
-                File.Delete(VecPath(root, spec));
-            }
-
-            if (File.Exists(MetaPath(root, spec)))
-            {
-                File.Delete(MetaPath(root, spec));
-            }
-        }
-
-        var total = Stopwatch.StartNew();
+        var known = rebuild
+            ? new Dictionary<string, ChatFileState>(Paths.Comparer)
+            : state.Files.ToDictionary(file => file.Path, Paths.Comparer);
         var files = roots
             .SelectMany(path => TranscriptFiles.Discover(path, includeAgents))
+            .Select(Path.GetFullPath)
             .Distinct(Paths.Comparer)
             .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
-            .OrderBy(path => path, Paths.Comparer)
-            .ToList();
-
-        var known = new Dictionary<string, List<ChatFileState>>(Paths.Comparer);
-        foreach (var record in state.Files)
-        {
-            if (!known.TryGetValue(record.Path, out var list))
-            {
-                known[record.Path] = list = [];
-            }
-
-            list.Add(record);
-        }
-
-        var work =
-            new List<(
-                string Path,
-                string Relative,
-                long From,
-                long FromLine,
-                long Length,
-                string LastWrite
-            )>();
+            .OrderBy(path => path, Paths.Comparer);
+        var work = new List<ChatFileWork>();
         var present = new HashSet<string>(Paths.Comparer);
-        var dropped = new HashSet<string>(Paths.Comparer);
         var skipped = 0;
 
         foreach (var path in files)
         {
-            var relative = Path.GetFullPath(path);
-            present.Add(relative);
-
-            var info = new FileInfo(path);
-            var lastWrite = info.LastWriteTimeUtc.ToString("o");
-
-            if (known.TryGetValue(relative, out var records))
+            present.Add(path);
+            var item = PlanFile(path, known.GetValueOrDefault(path));
+            if (item is null)
             {
-                var last = records.MaxBy(r => r.Length)!;
-                if (info.Length == last.Length && lastWrite == last.LastWriteUtc)
-                {
-                    skipped++;
-                    continue;
-                }
-
-                if (info.Length > last.Length && !TranscriptFiles.IsCompressed(path))
-                {
-                    work.Add((path, relative, last.Length, last.Lines, info.Length, lastWrite));
-                    continue;
-                }
-
-                dropped.Add(relative);
+                skipped++;
+                continue;
             }
 
-            work.Add((path, relative, 0L, 0L, info.Length, lastWrite));
+            work.Add(item);
         }
 
-        foreach (var relative in known.Keys)
-        {
-            if (!present.Contains(relative))
-            {
-                dropped.Add(relative);
-            }
-        }
-
-        if (dropped.Count > 0)
-        {
-            Console.Error.WriteLine($"re-indexing {dropped.Count} changed/removed transcript(s)");
-            Compact(root, spec, state, dropped);
-        }
-
-        var existing = File.Exists(VecPath(root, spec))
-            ? new FileInfo(VecPath(root, spec)).Length / vectorBytes
-            : 0;
-
-        using var embedder = Embedder.Load(spec, gpu);
-
+        var removed = known.Values.Where(file => !present.Contains(file.Path)).Select(file => file.Id).ToList();
+        using var embedder = work.Count > 0 ? Embedder.Load(spec, gpu) : null;
         var parse = Stopwatch.StartNew();
-        var results = new ParseResult[work.Count];
-
+        var prepared = new PreparedChatFile?[work.Count];
         Parallel.For(
             0,
             work.Count,
             new ParallelOptions { MaxDegreeOfParallelism = Embedder.Threads },
-            i =>
-            {
-                var item = work[i];
-                results[i] = TranscriptIndexing.ParseFile(
-                    item.Path,
-                    item.Relative,
-                    item.From,
-                    item.FromLine,
-                    embedder,
-                    includeAgents
-                );
-            }
+            i => prepared[i] = PrepareFile(work[i], embedder, includeAgents)
         );
-
         parse.Stop();
-
-        long lines = 0;
-        var items = new List<ChatItem>();
-        var next = existing;
-
         for (var i = 0; i < work.Count; i++)
         {
-            var result = results[i];
-            lines += result.Lines;
-            if (result.Items.Count > 0)
+            if (prepared[i] is null)
             {
-                state.Files.Add(
-                    new ChatFileState
-                    {
-                        Path = work[i].Relative,
-                        Length = TranscriptFiles.IsCompressed(work[i].Path)
-                            ? work[i].Length
-                            : result.Consumed,
-                        Lines = work[i].FromLine + result.Lines,
-                        LastWriteUtc = work[i].LastWrite,
-                        ItemsFrom = next,
-                        ItemsCount = result.Items.Count,
-                    }
-                );
-                next += result.Items.Count;
-                items.AddRange(result.Items);
-            }
-            else
-            {
-                state.Files.Add(
-                    new ChatFileState
-                    {
-                        Path = work[i].Relative,
-                        Length = TranscriptFiles.IsCompressed(work[i].Path)
-                            ? work[i].Length
-                            : result.Consumed,
-                        Lines = work[i].FromLine + result.Lines,
-                        LastWriteUtc = work[i].LastWrite,
-                        ItemsFrom = next,
-                        ItemsCount = 0,
-                    }
-                );
+                Console.Error.WriteLine($"transcript changed while indexing: {work[i].Path} — will retry next index");
             }
         }
 
+        var results = prepared.OfType<PreparedChatFile>().ToArray();
+        var replaced = results.Count(file => file.Work.Old != null && file.Work.From == 0);
+        if (removed.Count + replaced > 0)
+        {
+            Console.Error.WriteLine($"re-indexing {removed.Count + replaced} changed/removed transcript(s)");
+        }
+
+        var items = results.SelectMany(result => result.Items).ToList();
         var users = items.Count(i => i.Role == "user");
-        var assistants = items.Count - users;
-
         Console.Error.WriteLine(
-            $"read {work.Count} file(s) ({skipped} unchanged), {lines} lines, kept {items.Count} items "
-                + $"(user {users}, assistant {assistants}) — parse+tokenize {parse.Elapsed.TotalSeconds:F1} s"
+            $"read {results.Length} file(s) ({skipped} unchanged), {results.Sum(result => result.Lines - result.Work.FromLine)} lines, kept {items.Count} items "
+                + $"(user {users}, assistant {items.Count - users}) — parse+tokenize {parse.Elapsed.TotalSeconds:F1} s"
         );
-
+        float[] vectors = [];
         if (items.Count > 0)
         {
-            var tokens = new int[items.Count][];
-            for (var i = 0; i < items.Count; i++)
-            {
-                tokens[i] = items[i].Tokens;
-            }
-
-            var vectors = new float[(long)items.Count * spec.Dim];
-            var embed = Stopwatch.StartNew();
-            var reportedAt = TimeSpan.Zero;
-            long reportedCharacters = 0;
-            var characters = items.Select(item => item.Characters).ToArray();
-            embedder.EmbedMany(
-                tokens,
-                vectors,
-                (done, chars) =>
-                {
-                    if (embed.Elapsed - reportedAt < TimeSpan.FromSeconds(10) && done < items.Count)
-                    {
-                        return;
-                    }
-
-                    var rate =
-                        (chars - reportedCharacters)
-                        / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
-                    reportedAt = embed.Elapsed;
-                    reportedCharacters = chars;
-                    Console.Error.WriteLine(
-                        $"  embedded {done} / {items.Count} in {embed.Elapsed.TotalSeconds:F0} s, "
-                            + $"{rate:F0} chars/s (average {chars / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
-                    );
-                },
-                characters
-            );
-            embed.Stop();
-
-            Console.Error.WriteLine(
-                $"embedded {items.Count} items in {embed.Elapsed.TotalSeconds:F1} s "
-                    + $"({items.Count / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} items/s, "
-                    + $"{characters.Sum(c => (long)c) / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} chars/s, "
-                    + $"1 session x {embedder.IntraOpThreads} intra-op threads)"
-            );
-
-            AppendVectors(VecPath(root, spec), vectors);
-            AppendMeta(MetaPath(root, spec), items, existing);
+            vectors = Embed(embedder!, spec, items);
         }
 
-        File.WriteAllText(
-            StatePath(root, spec),
-            JsonSerializer.Serialize(state, Ctx.Default.ChatState)
-        );
+        if (rebuild || state.Model.Length == 0 || results.Length > 0 || removed.Count > 0)
+        {
+            Publish(db, spec, includeAgents, sources, rebuild, removed, results, vectors);
+        }
 
-        total.Stop();
+        var totalItems = (rebuild ? 0 : known.Values.Where(file => present.Contains(file.Path)).Sum(file => (long)file.ItemsCount))
+            - results.Where(file => file.Work.Old != null && file.Work.From == 0).Sum(file => (long)file.Work.Old!.ItemsCount)
+            + items.Count;
+        var recordCount = (rebuild ? 0 : known.Values.Count(file => present.Contains(file.Path)))
+            + results.Count(file => file.Work.Old == null);
         Console.Error.WriteLine(
-            $"chats: {next} items, {state.Files.Count} file record(s), "
-                + $"{Size(VecPath(root, spec)) / 1048576} MB vectors, "
-                + $"{Size(MetaPath(root, spec)) / 1048576} MB metadata "
-                + $"in {total.Elapsed.TotalSeconds:F1} s"
+            $"chats: {totalItems} items, {recordCount} file record(s), "
+                + $"{totalItems * spec.Dim * sizeof(float) / 1048576} MB vectors in {total.Elapsed.TotalSeconds:F1} s"
         );
-
         return 0;
     }
 
-    public static long Size(string path)
+    internal static ChatFileWork? PlanFile(string path, ChatFileState? old)
     {
-        return File.Exists(path) ? new FileInfo(path).Length : 0;
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            return null;
+        }
+
+        var size = info.Length;
+        var lastWrite = info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+        if (old?.FileSize == size && old.LastWriteUtc == lastWrite)
+        {
+            return null;
+        }
+
+        var compressed = TranscriptFiles.IsCompressed(path);
+        var append = old is { Length: > 0, PrefixHash.Length: HashBytes }
+            && size > old.FileSize
+            && !compressed;
+        return new ChatFileWork(path, old, append ? old!.Length : 0, append ? old!.Lines : 0, size, lastWrite, compressed);
     }
 
-    private static void AppendVectors(string path, float[] vectors)
+    internal static PreparedChatFile? PrepareFile(ChatFileWork work, Embedder? embedder, bool includeAgents)
     {
-        using var stream = new FileStream(
-            path,
-            FileMode.Append,
-            FileAccess.Write,
-            FileShare.None,
-            1 << 20
-        );
-
-        const int slice = 1 << 22;
-        for (var from = 0; from < vectors.Length; from += slice)
+        if (!work.Compressed)
         {
-            var count = Math.Min(slice, vectors.Length - from);
-            stream.Write(MemoryMarshal.AsBytes(vectors.AsSpan(from, count)));
+            try
+            {
+                var before = Fingerprint(work.Path, work.From, work.Size);
+                if (work.From > 0 && !before.Prefix.AsSpan().SequenceEqual(work.Old!.PrefixHash))
+                {
+                    work = work with { From = 0, FromLine = 0 };
+                }
+
+                var result = TranscriptIndexing.ParseFile(
+                    work.Path, work.Path, work.From, work.FromLine, embedder, includeAgents, work.Size
+                );
+                var after = Fingerprint(work.Path, result.Consumed, work.Size);
+                if (!before.Snapshot.AsSpan().SequenceEqual(after.Snapshot))
+                {
+                    return null;
+                }
+
+                return new PreparedChatFile(work, result.Consumed, work.FromLine + result.Lines, after.Prefix, result.Items);
+            }
+            catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException or EndOfStreamException)
+            {
+                return null;
+            }
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                var result = TranscriptIndexing.ParseFile(work.Path, work.Path, 0, 0, embedder, includeAgents);
+                if (!ChangedSincePlan(work))
+                {
+                    return new PreparedChatFile(work, work.Size, result.Lines, [], result.Items);
+                }
+            }
+            catch (Exception exception) when ((exception is IOException or ZstdSharp.ZstdException) && ChangedSincePlan(work))
+            {
+                // An archive replaced while it was being read may fail decompression before EOF.
+            }
+
+            var retry = PlanFile(work.Path, work.Old);
+            if (retry is null)
+            {
+                break;
+            }
+
+            work = retry;
+        }
+
+        return null;
+    }
+
+    private static bool ChangedSincePlan(ChatFileWork work)
+    {
+        var info = new FileInfo(work.Path);
+        return !info.Exists || info.Length != work.Size
+            || info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture) != work.LastWrite;
+    }
+
+    private static (byte[] Prefix, byte[] Snapshot) Fingerprint(string path, long prefix, long size)
+    {
+        using var file = TranscriptFiles.Open(path);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
+        try
+        {
+            Read(prefix);
+            var prefixHash = hash.GetCurrentHash();
+            if (prefix == size)
+            {
+                return (prefixHash, prefixHash);
+            }
+
+            Read(size - prefix);
+            return (prefixHash, hash.GetHashAndReset());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        void Read(long remaining)
+        {
+            while (remaining > 0)
+            {
+                var count = (int)Math.Min(remaining, buffer.Length);
+                file.ReadExactly(buffer.AsSpan(0, count));
+                hash.AppendData(buffer.AsSpan(0, count));
+                remaining -= count;
+            }
         }
     }
 
-    private static void AppendMeta(string path, List<ChatItem> items, long from)
+    private static float[] Embed(Embedder embedder, ModelSpec spec, List<ChatItem> items)
     {
-        using var stream = new FileStream(
-            path,
-            FileMode.Append,
-            FileAccess.Write,
-            FileShare.None,
-            1 << 20
-        );
-        var buffer = new ArrayBufferWriter<byte>(4096);
-        using var writer = new Utf8JsonWriter(
-            buffer,
-            new JsonWriterOptions { SkipValidation = true }
-        );
+        var tokens = items.Select(item => item.Tokens).ToArray();
+        var vectors = new float[(long)items.Count * spec.Dim];
+        var embed = Stopwatch.StartNew();
+        var reportedAt = TimeSpan.Zero;
+        long reportedCharacters = 0;
+        var characters = items.Select(item => item.Characters).ToArray();
+        embedder.EmbedMany(
+            tokens,
+            vectors,
+            (done, chars) =>
+            {
+                if (embed.Elapsed - reportedAt < TimeSpan.FromSeconds(10) && done < items.Count)
+                {
+                    return;
+                }
 
-        for (var i = 0; i < items.Count; i++)
-        {
-            WriteMeta(writer, from + i, items[i]);
-            stream.Write(buffer.WrittenSpan);
-            stream.WriteByte((byte)'\n');
-            buffer.Clear();
-            writer.Reset(buffer);
-        }
+                var rate =
+                    (chars - reportedCharacters)
+                    / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
+                reportedAt = embed.Elapsed;
+                reportedCharacters = chars;
+                Console.Error.WriteLine(
+                    $"  embedded {done} / {items.Count} in {embed.Elapsed.TotalSeconds:F0} s, "
+                        + $"{rate:F0} chars/s (average {chars / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} chars/s)"
+                );
+            },
+            characters
+        );
+        embed.Stop();
+        Console.Error.WriteLine(
+            $"embedded {items.Count} items in {embed.Elapsed.TotalSeconds:F1} s "
+                + $"({items.Count / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} items/s, "
+                + $"{characters.Sum(c => (long)c) / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} chars/s, "
+                + $"1 session x {embedder.IntraOpThreads} intra-op threads)"
+        );
+        return vectors;
     }
 
-    private static void WriteMeta(Utf8JsonWriter writer, long index, ChatItem item)
-    {
-        writer.WriteStartObject();
-        writer.WriteNumber("i"u8, index);
-        writer.WriteString("file"u8, item.File);
-        writer.WriteString("source"u8, item.Source);
-        writer.WriteString("session"u8, item.Session);
-        writer.WriteString("cwd"u8, item.Cwd);
-        writer.WriteString("role"u8, item.Role);
-        writer.WriteString("ts"u8, item.Ts);
-        writer.WriteNumber("line"u8, item.Line);
-        writer.WriteString("uuid"u8, item.Uuid);
-        writer.WriteNumber("chunk"u8, item.Chunk);
-        writer.WriteString("text"u8, item.Preview);
-        writer.WriteEndObject();
-        writer.Flush();
-    }
+    internal sealed record ChatFileWork(
+        string Path, ChatFileState? Old, long From, long FromLine, long Size, string LastWrite, bool Compressed
+    );
 
-    private static void Compact(
-        string root,
+    internal sealed record PreparedChatFile(
+        ChatFileWork Work, long Length, long Lines, byte[] PrefixHash, List<ChatItem> Items
+    );
+
+    internal static void Publish(
+        SqliteConnection db,
         ModelSpec spec,
-        ChatState state,
-        HashSet<string> dropped
+        bool includeAgents,
+        TranscriptSources sources,
+        bool rebuild,
+        IReadOnlyList<long> removed,
+        IReadOnlyList<PreparedChatFile> files,
+        ReadOnlySpan<float> vectors
     )
     {
-        var vectorBytes = spec.Dim * sizeof(float);
-
-        var survivors = state
-            .Files.Where(f => !dropped.Contains(f.Path))
-            .OrderBy(f => f.ItemsFrom)
-            .ToList();
-
-        state.Files = survivors;
-
-        var vec = VecPath(root, spec);
-        var meta = MetaPath(root, spec);
-        if (!File.Exists(vec))
+        if (files.Sum(file => (long)file.Items.Count) * spec.Dim != vectors.Length)
         {
-            return;
+            throw new ArgumentException("Chat vector count differs from item count", nameof(vectors));
         }
 
-        var keep = survivors.Where(f => f.ItemsCount > 0).ToList();
-
-        var vecTmp = vec + ".tmp";
-        using (
-            var source = new FileStream(
-                vec,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                1 << 20
-            )
-        )
-        using (
-            var target = new FileStream(
-                vecTmp,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                1 << 20
-            )
-        )
+        using var tx = db.BeginTransaction();
+        if (rebuild)
         {
-            var buffer = new byte[1 << 20];
-            foreach (var record in keep)
-            {
-                source.Position = record.ItemsFrom * vectorBytes;
-                var remaining = (long)record.ItemsCount * vectorBytes;
-                while (remaining > 0)
-                {
-                    var n = source.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                    if (n <= 0)
-                    {
-                        break;
-                    }
+            Db.Exec(db, """
+                DELETE FROM chat_vectors WHERE file_id IN (
+                    SELECT id FROM chat_vector_files WHERE model = $model
+                )
+                """, ("$model", spec.Name));
+            Db.Exec(db, "DELETE FROM chat_vector_files WHERE model = $model", ("$model", spec.Name));
+        }
 
-                    target.Write(buffer, 0, n);
-                    remaining -= n;
-                }
+        foreach (var id in removed)
+        {
+            Db.Exec(db, "DELETE FROM chat_vectors WHERE file_id = $id", ("$id", id));
+            Db.Exec(db, "DELETE FROM chat_vector_files WHERE id = $id", ("$id", id));
+        }
+
+        Db.Exec(db, """
+            INSERT INTO chat_vector_models(model, dim, include_agents, sources) VALUES ($model, $dim, $agents, $sources)
+            ON CONFLICT(model) DO UPDATE SET dim = excluded.dim, include_agents = excluded.include_agents, sources = excluded.sources
+            """, ("$model", spec.Name), ("$dim", spec.Dim), ("$agents", includeAgents), ("$sources", (int)sources));
+
+        using var insert = Db.Command(db, """
+            INSERT INTO chat_vectors(file_id, line, chunk, source, session, cwd, role, ts, uuid, preview, vec)
+            VALUES ($id, $line, $chunk, $source, $session, $cwd, $role, $ts, $uuid, $preview, $vec)
+            """,
+            ("$id", 0L), ("$line", 0L), ("$chunk", 0), ("$source", ""), ("$session", ""), ("$cwd", ""),
+            ("$role", ""), ("$ts", ""), ("$uuid", ""), ("$preview", ""), ("$vec", Array.Empty<byte>()));
+        insert.Transaction = tx;
+        insert.Prepare();
+        var bytes = new byte[spec.Dim * sizeof(float)];
+        insert.Parameters["$vec"].Value = bytes;
+        var offset = 0;
+
+        foreach (var file in files)
+        {
+            var work = file.Work;
+            var old = work.Old;
+            if (old != null && work.From == 0)
+            {
+                Db.Exec(db, "DELETE FROM chat_vectors WHERE file_id = $id", ("$id", old.Id));
+            }
+
+            var count = file.Items.Count + (work.From > 0 ? old!.ItemsCount : 0);
+            var id = (long)Db.Scalar(db, """
+                INSERT INTO chat_vector_files(id, model, path, file_size, length, lines, last_write, prefix_hash, items_count)
+                VALUES ($id, $model, $path, $size, $length, $lines, $stamp, $hash, $count)
+                ON CONFLICT(id) DO UPDATE SET path = excluded.path, file_size = excluded.file_size, length = excluded.length,
+                    lines = excluded.lines, last_write = excluded.last_write, prefix_hash = excluded.prefix_hash, items_count = excluded.items_count
+                RETURNING id
+                """, ("$id", old?.Id), ("$model", spec.Name), ("$path", work.Path), ("$size", work.Size),
+                ("$length", file.Length), ("$lines", file.Lines), ("$stamp", work.LastWrite),
+                ("$hash", file.PrefixHash), ("$count", count))!;
+            insert.Parameters["$id"].Value = id;
+            foreach (var item in file.Items)
+            {
+                insert.Parameters["$line"].Value = item.Line;
+                insert.Parameters["$chunk"].Value = item.Chunk;
+                insert.Parameters["$source"].Value = item.Source;
+                insert.Parameters["$session"].Value = item.Session;
+                insert.Parameters["$cwd"].Value = item.Cwd;
+                insert.Parameters["$role"].Value = item.Role;
+                insert.Parameters["$ts"].Value = item.Ts;
+                insert.Parameters["$uuid"].Value = item.Uuid;
+                insert.Parameters["$preview"].Value = item.Preview;
+                MemoryMarshal.AsBytes(vectors.Slice(offset, spec.Dim)).CopyTo(bytes);
+                insert.ExecuteNonQuery();
+                offset += spec.Dim;
             }
         }
 
-        var ranges = keep.Select(r => (From: r.ItemsFrom, To: r.ItemsFrom + r.ItemsCount))
-            .OrderBy(r => r.From)
-            .ToList();
-
-        var metaTmp = meta + ".tmp";
-        if (File.Exists(meta))
-        {
-            using var source = new FileStream(
-                meta,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                1 << 20,
-                FileOptions.SequentialScan
-            );
-            using var target = new FileStream(
-                metaTmp,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                1 << 20
-            );
-            using var reader = new StreamReader(source);
-
-            long index = 0;
-            long written = 0;
-            var expected = ranges.Sum(r => r.To - r.From);
-            var range = 0;
-
-            string? line;
-            while ((line = reader.ReadLine()) is not null)
-            {
-                while (range < ranges.Count && index >= ranges[range].To)
-                {
-                    range++;
-                }
-
-                if (range >= ranges.Count)
-                {
-                    break;
-                }
-
-                if (index >= ranges[range].From)
-                {
-                    var comma = line.IndexOf(',');
-                    var rest = comma < 0 ? "}" : line[comma..];
-                    target.Write(Encoding.UTF8.GetBytes($"{{\"i\":{written}{rest}\n"));
-                    written++;
-                }
-
-                index++;
-            }
-
-            if (written != expected)
-            {
-                Console.Error.WriteLine(
-                    $"warning: metadata had {written} of {expected} expected lines"
-                );
-            }
-        }
-
-        File.Move(vecTmp, vec, true);
-        if (File.Exists(metaTmp))
-        {
-            File.Move(metaTmp, meta, true);
-        }
-
-        long position = 0;
-        foreach (var record in survivors)
-        {
-            record.ItemsFrom = position;
-            position += record.ItemsCount;
-        }
+        tx.Commit();
     }
 
-    private static unsafe List<Row>? Rows(
+    private static List<Row>? Rows(
         string root,
         ModelSpec spec,
         string query,
@@ -550,86 +497,48 @@ internal static class ChatIndex
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
-        var vec = VecPath(root, spec);
-        if (!File.Exists(vec) || new FileInfo(vec).Length == 0)
+        if (!SearchDatabase.Exists(root))
         {
-            Console.Error.WriteLine(
-                $"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only"
-            );
+            Console.Error.WriteLine($"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only");
+            return null;
+        }
+
+        using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
+        if (!Ready(db, spec))
+        {
+            Console.Error.WriteLine($"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only");
             return null;
         }
 
         Embedder.Preload(embedders, spec);
-        var state = LoadState(root, spec);
-        if (state.MetaVersion != MetaVersion)
-        {
-            Console.Error.WriteLine("chats.meta.jsonl is old — run: memfind index --rebuild");
-            return null;
-        }
-
-        var loaded = ModelSpec.ByName(state.Model) ?? spec;
-        var vectorBytes = loaded.Dim * sizeof(float);
-        var count = (int)(new FileInfo(vec).Length / vectorBytes);
-
-        var q = Embedder.QueryVector(embedders, loaded, query);
-
-        var heap = new TopK(k);
-
-        using (
-            var map = MemoryMappedFile.CreateFromFile(
-                vec,
-                FileMode.Open,
-                null,
-                0,
-                MemoryMappedFileAccess.Read
-            )
-        )
-        using (var view = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
-        {
-            byte* pointer = null;
-            view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-            try
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    var row = new ReadOnlySpan<float>(pointer + (long)i * vectorBytes, loaded.Dim);
-                    heap.Add(TensorPrimitives.Dot(q.AsSpan(), row), i);
-                }
-            }
-            finally
-            {
-                view.SafeMemoryMappedViewHandle.ReleasePointer();
-            }
-        }
-
-        var hits = heap.Sorted();
-        var meta = ReadMeta(MetaPath(root, spec), hits.Select(h => h.Index).ToHashSet());
-
+        var q = Embedder.QueryVector(embedders, spec, query);
+        SqliteVectors.Initialize(db, "chat_vectors", "vec", spec.Dim);
+        using var command = Db.Command(db, """
+            SELECT v.distance, f.path, r.line, r.chunk, r.source, r.session, r.cwd, r.role, r.ts, r.uuid, r.preview
+            FROM vector_full_scan('chat_vectors', 'vec', $q) v
+            CROSS JOIN chat_vectors r ON r.id = v.rowid
+            CROSS JOIN chat_vector_files f ON f.id = r.file_id
+            WHERE f.model = $model
+            ORDER BY v.distance, r.id
+            LIMIT $k
+            """, ("$q", MemoryMarshal.AsBytes(q.AsSpan()).ToArray()), ("$model", spec.Name), ("$k", k));
+        using var reader = command.ExecuteReader();
         var rows = new List<Row>();
-        foreach (var (score, index) in hits)
+        while (reader.Read())
         {
-            if (!meta.TryGetValue(index, out var line))
-            {
-                continue;
-            }
-
-            using var document = JsonDocument.Parse(line);
-            var element = document.RootElement;
-            rows.Add(
-                MakeRow(
-                    Get(element, "source"),
-                    score,
-                    Get(element, "file"),
-                    GetNumber(element, "line"),
-                    Get(element, "uuid"),
-                    (int)GetNumber(element, "chunk"),
-                    Get(element, "session"),
-                    Get(element, "cwd"),
-                    Get(element, "role"),
-                    Get(element, "ts"),
-                    Get(element, "text")
-                )
-            );
+            rows.Add(MakeRow(
+                reader.GetString(4),
+                (float)(1d - reader.GetDouble(0)),
+                reader.GetString(1),
+                reader.GetInt64(2),
+                reader.GetString(9),
+                reader.GetInt32(3),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.GetString(7),
+                reader.GetString(8),
+                reader.GetString(10)
+            ));
         }
 
         return rows;
@@ -796,19 +705,6 @@ internal static class ChatIndex
         }
     }
 
-    private static string Get(JsonElement element, string name)
-    {
-        return element.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
-    }
-
-    private static long GetNumber(JsonElement element, string name)
-    {
-        return
-            element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
-            ? value.GetInt64()
-            : 0;
-    }
-
     private static string Truncate(string s, int max)
     {
         s = s.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ').Trim();
@@ -818,43 +714,6 @@ internal static class ChatIndex
         }
 
         return s.Length <= max ? s : s[..max] + "...";
-    }
-
-    private static Dictionary<int, string> ReadMeta(string path, HashSet<int> wanted)
-    {
-        var found = new Dictionary<int, string>();
-        if (!File.Exists(path) || wanted.Count == 0)
-        {
-            return found;
-        }
-
-        using var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite,
-            1 << 20,
-            FileOptions.SequentialScan
-        );
-        using var reader = new StreamReader(stream);
-
-        var index = 0;
-        string? line;
-        while ((line = reader.ReadLine()) is not null)
-        {
-            if (wanted.Contains(index))
-            {
-                found[index] = line;
-            }
-
-            index++;
-            if (found.Count == wanted.Count)
-            {
-                break;
-            }
-        }
-
-        return found;
     }
 
     internal readonly record struct Row(
@@ -873,85 +732,4 @@ internal static class ChatIndex
         string Time,
         string Text
     );
-
-    private struct TopK(int k)
-    {
-        private readonly float[] _scores = new float[k];
-        private readonly int[] _indices = new int[k];
-        private int _count = 0;
-
-        public void Add(float score, int index)
-        {
-            if (_count < _scores.Length)
-            {
-                _scores[_count] = score;
-                _indices[_count] = index;
-                _count++;
-                if (_count == _scores.Length)
-                {
-                    Heapify();
-                }
-
-                return;
-            }
-
-            if (score <= _scores[0])
-            {
-                return;
-            }
-
-            _scores[0] = score;
-            _indices[0] = index;
-            SiftDown(0);
-        }
-
-        private void Heapify()
-        {
-            for (var i = _count / 2 - 1; i >= 0; i--)
-            {
-                SiftDown(i);
-            }
-        }
-
-        private void SiftDown(int i)
-        {
-            while (true)
-            {
-                var smallest = i;
-                var left = 2 * i + 1;
-                var right = left + 1;
-
-                if (left < _count && _scores[left] < _scores[smallest])
-                {
-                    smallest = left;
-                }
-
-                if (right < _count && _scores[right] < _scores[smallest])
-                {
-                    smallest = right;
-                }
-
-                if (smallest == i)
-                {
-                    return;
-                }
-
-                (_scores[i], _scores[smallest]) = (_scores[smallest], _scores[i]);
-                (_indices[i], _indices[smallest]) = (_indices[smallest], _indices[i]);
-                i = smallest;
-            }
-        }
-
-        public List<(float Score, int Index)> Sorted()
-        {
-            var hits = new List<(float, int)>(_count);
-            for (var i = 0; i < _count; i++)
-            {
-                hits.Add((_scores[i], _indices[i]));
-            }
-
-            hits.Sort((a, b) => b.Item1.CompareTo(a.Item1));
-            return hits;
-        }
-    }
 }

@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace MemFind.Chats;
 
 /// <summary>
-///     Full-text (FTS5, BM25) rows for chats in memfind.db, next to their vector files. The whole text
+///     Full-text (FTS5, BM25) rows for chats in memfind.db. The whole text
 ///     of every kept chunk is keyed like the vector index by (file, line, chunk).
 /// </summary>
 internal static class ChatTextIndex

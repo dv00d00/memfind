@@ -36,7 +36,6 @@ internal static class RetrievalContracts
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Index.PathFor(root, first))!);
         Write(
             first,
             Item("z.md", "same", "first title", .9f),
@@ -44,7 +43,7 @@ internal static class RetrievalContracts
         );
         Write(
             second,
-            Item("m.md", "new", "new title", .9f),
+            Item("m.md", "new", "new title", .95f),
             Item("z.md", "same", "second title", .8f)
         );
         using (var db = SearchDatabase.Open(root, true))
@@ -61,7 +60,7 @@ internal static class RetrievalContracts
 
         var single = Index.Hits(root, [first], "claimdate", 1, embedders)!.Single();
         Check(
-            single.Item.File == "z.md" && single.Score == .9f && single.Legs is null,
+            single.Item.File == "z.md" && MathF.Abs(single.Score - .9f) < 1e-6f && single.Legs is null,
             "one memory vector reports its cosine"
         );
         var hits = Index.Hits(root, [first, second], "claimdate", 4, embedders, true)!;
@@ -73,13 +72,9 @@ internal static class RetrievalContracts
         Check(
             both.Item.Title == "first title"
                 && both.Score == 1f / 61f + 1f / 62f
-                && both.Legs!.SequenceEqual(
-                    new[]
-                    {
-                        new RankFusion.Leg(first.Key, .9f, 1),
-                        new RankFusion.Leg(second.Key, .8f, 2),
-                    }
-                ),
+                && both.Legs is [var firstLeg, var secondLeg]
+                && firstLeg.Model == first.Key && firstLeg.Rank == 1 && MathF.Abs(firstLeg.Score - .9f) < 1e-6f
+                && secondLeg.Model == second.Key && secondLeg.Rank == 2 && MathF.Abs(secondLeg.Score - .8f) < 1e-6f,
             "memory fusion keeps the first payload and ordered leg scores"
         );
         var lexical = hits[1];
@@ -89,19 +84,67 @@ internal static class RetrievalContracts
             "unresolved memory FTS hits leave their original ranks"
         );
 
+        Write(
+            first,
+            Item("z.md", "same", "first stored", .9f),
+            Item("a.md", "tie", "second stored", .9f)
+        );
+        Check(
+            Index.Hits(root, [first], "claimdate", 1, embedders)!.Single().Item.File == "z.md"
+                && Index.Stats(root, first) == (2, first.Name, 2L * first.Dim * sizeof(float)),
+            "memory vector replacement preserves tie order and per-model stats"
+        );
+
+        using (var db = SearchDatabase.Open(root, true))
+        {
+            Db.Exec(
+                db,
+                """
+                CREATE TRIGGER reject_memory_replacement BEFORE INSERT ON memory_vectors
+                WHEN NEW.file = 'reject.md'
+                BEGIN
+                    SELECT RAISE(ABORT, 'reject memory row');
+                END
+                """
+            );
+        }
+
+        var rejected = false;
+        try
+        {
+            Write(
+                first,
+                Item("transient.md", "transient", "must roll back", 1f),
+                Item("reject.md", "reject", "rejected insert", 1f)
+            );
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode == 19)
+        {
+            rejected = true;
+        }
+
+        Check(
+            rejected
+                && Index.Hits(root, [first], "claimdate", 2, embedders)!.Select(hit => hit.Item.File)
+                    .SequenceEqual(new[] { "z.md", "a.md" })
+                && Index.Stats(root, second).Count == 2,
+            "a failed memory replacement rolls back its partial insert and leaves the other model alone"
+        );
+
         void Write(ModelSpec spec, params IndexItem[] items)
         {
-            File.WriteAllText(
-                Index.PathFor(root, spec),
-                JsonSerializer.Serialize(
-                    new IndexFile
-                    {
-                        Model = spec.Name,
-                        Dim = spec.Dim,
-                        Items = [.. items],
-                    },
-                    Ctx.Default.IndexFile
-                )
+            foreach (var item in items)
+            {
+                var score = item.Vec[0];
+                item.Vec = Vector(spec, score);
+                item.Vec[1] = MathF.Sqrt(1 - score * score);
+            }
+
+            using var db = SearchDatabase.Open(root, true);
+            MemoryVectors.Replace(
+                db,
+                spec,
+                new IndexFile { Model = spec.Name, Dim = spec.Dim, Items = [.. items] }
             );
         }
 
@@ -125,7 +168,6 @@ internal static class RetrievalContracts
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
-        Directory.CreateDirectory(ChatIndex.Dir(root));
         Write(first, (20, 1, "first twenty", .9f), (10, 1, "first ten", .8f));
         Write(second, (10, 1, "second ten", .9f), (20, 1, "second twenty", .8f));
         using (var db = SearchDatabase.Open(root, true))
@@ -139,7 +181,7 @@ internal static class RetrievalContracts
 
         var single = ChatIndex.Hits(root, [first], "claimdate", 1, embedders)!.Single();
         Check(
-            single.Row.Line == 20 && single.Score == .9f && single.Legs is null,
+            single.Row.Line == 20 && MathF.Abs(single.Score - .9f) < 1e-6f && single.Legs is null,
             "one chat vector reports its cosine"
         );
         var hits = ChatIndex.Hits(root, [first, second], "claimdate", 3, embedders, true)!;
@@ -151,14 +193,9 @@ internal static class RetrievalContracts
         Check(
             hits[0].Row.Text == "first ten"
                 && hits[0].Score == hits[1].Score
-                && hits[0]
-                    .Legs!.SequenceEqual(
-                        new[]
-                        {
-                            new RankFusion.Leg(first.Key, .8f, 2),
-                            new RankFusion.Leg(second.Key, .9f, 1),
-                        }
-                    ),
+                && hits[0].Legs is [{ Rank: 2 } firstLeg, { Rank: 1 } secondLeg]
+                && firstLeg.Model == first.Key && MathF.Abs(firstLeg.Score - .8f) < 1e-6f
+                && secondLeg.Model == second.Key && MathF.Abs(secondLeg.Score - .9f) < 1e-6f,
             "chat fusion keeps the first payload and ordered leg scores"
         );
         Check(
@@ -169,37 +206,20 @@ internal static class RetrievalContracts
 
         void Write(ModelSpec spec, params (int Line, int Chunk, string Text, float Score)[] items)
         {
-            using var vec = File.Create(ChatIndex.VecPath(root, spec));
-            using var meta = new StreamWriter(ChatIndex.MetaPath(root, spec));
-            File.WriteAllText(
-                ChatIndex.StatePath(root, spec),
-                JsonSerializer.Serialize(
-                    new ChatState
-                    {
-                        Model = spec.Name,
-                        Dim = spec.Dim,
-                        MetaVersion = ChatIndex.MetaVersion,
-                    },
-                    Ctx.Default.ChatState
-                )
-            );
+            using var db = SearchDatabase.Open(root, true);
+            var rows = new List<ChatItem>();
+            var vectors = new float[items.Length * spec.Dim];
             for (var i = 0; i < items.Length; i++)
             {
                 var (line, chunk, text, score) = items[i];
-                vec.Write(MemoryMarshal.AsBytes(Vector(spec, score).AsSpan()));
-                meta.WriteLine(
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            i,
-                            line,
-                            chunk,
-                            text,
-                            file = "chat.jsonl",
-                        }
-                    )
-                );
+                vectors[i * spec.Dim] = score;
+                vectors[i * spec.Dim + 1] = MathF.Sqrt(1 - score * score);
+                rows.Add(new ChatItem { Line = line, Chunk = chunk, Preview = text });
             }
+
+            var work = new ChatIndex.ChatFileWork("chat.jsonl", null, 0, 0, 0, "", false);
+            var file = new ChatIndex.PreparedChatFile(work, 0, 0, [], rows);
+            ChatIndex.Publish(db, spec, true, TranscriptSources.All, false, [], [file], vectors);
         }
     }
 
@@ -236,6 +256,15 @@ internal static class RetrievalContracts
                     ("$v", v)
                 );
             }
+            // A global top-60 followed by a collection filter would lose the fifth eligible passage.
+            var closer = MemoryMarshal.AsBytes(Vector(spec, 1f).AsSpan()).ToArray();
+            for (var id = 100; id < 165; id++)
+            {
+                Db.Exec(db, """
+                    INSERT INTO doc_passages VALUES($id, 2, 'other', 1, 1, '', 'other', '');
+                    INSERT INTO doc_vec(model,passage_id,v) VALUES($m,$id,$v)
+                    """, ("$id",id), ("$m",spec.Name), ("$v",closer));
+            }
         }
 
         var single = DocIndex.Hits(root, [], "claimdate", 1, "spec", true, embedders)!.Single();
@@ -247,14 +276,10 @@ internal static class RetrievalContracts
         Check(
             hit.Id == 5
                 && hit.Score == 1f / 65f + RankFusion.LexicalWeight / 61f
-                && hit.Legs!.SequenceEqual(
-                    new[]
-                    {
-                        new RankFusion.Leg(spec.Key, .2f, 5),
-                        new RankFusion.Leg("fts", single.Score, 1),
-                    }
-                ),
-            "document fusion includes vector candidates beyond three times k"
+                && hit.Legs is [var dense, var lexical] && dense.Model == spec.Key && dense.Rank == 5
+                && Math.Abs(dense.Score - .2f) < 0.000001f
+                && lexical == new RankFusion.Leg("fts", single.Score, 1),
+            $"expected document 5 with vector rank 5 and FTS rank 1, got {hit.Id}, {hit.Score}, {string.Join(',',hit.Legs ?? [])}"
         );
     }
 
@@ -262,6 +287,7 @@ internal static class RetrievalContracts
     {
         var vector = new float[spec.Dim];
         vector[0] = first;
+        vector[1] = MathF.Sqrt(MathF.Max(0f, 1f - first * first));
         return vector;
     }
 

@@ -6,7 +6,7 @@ Embeddings run locally, and first use downloads the model weights.
 
 ## Run locally
 
-The .NET CLI lives in `dotnet/`. The sibling `rust/` project is an experimental query client for older BGE indexes.
+The .NET CLI lives in `dotnet/`.
 Open `memfind.slnx` in Rider to work on the .NET CLI and its contract tests.
 
 Requires the .NET 10 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
@@ -19,14 +19,14 @@ dotnet build -c Release
 dotnet run --project dotnet -c Release --no-build -- index
 dotnet run --project dotnet -c Release --no-build -- "what did we decide about deployment"
 dotnet run --project dotnet -c Release --no-build -- stats --json
-python3 tests/smoke.py
-# Or test a published executable: python3 tests/smoke.py path/to/publish/memfind
-# Two-model regression (downloads Gemma 2 too): python3 tests/models.py path/to/publish/memfind
+dotnet run --project tests/HookContracts -c Release --no-build
+dotnet run --project tests/HookContracts -c Release --no-build -- --cli dotnet/bin/Release/net10.0/memfind.dll
+# To test a native release, pass its executable path to --cli.
 ```
 
-The smoke check creates isolated Claude/Codex/memory fixtures and runs real gemma embeddings,
-search, show, incremental updates, agent filtering, deletions and memory edits. It needs the
-first-use model download, and does not index or change your real histories.
+The CLI contracts use isolated Claude, Codex and memory fixtures. They cover search, show,
+incremental updates, agent and source filtering, memory edits and two-model fusion. The CLI
+suite runs offline and requires Gemma and Gemma 2 in the local model cache.
 
 Publish the native executable with `dotnet publish dotnet/memfind.csproj -c Release`.
 
@@ -130,8 +130,7 @@ The tokenizer is `unicode61 remove_diacritics 2`, without stemming. A query word
 (`MN.1.1`, `GK_COMMENTS`) becomes a phrase of its parts. Every term is quoted, so FTS5 syntax in a query
 has no effect. Common English stopwords are dropped.
 
-An existing store needs no migration step. The next `memfind index` creates `memfind.db` and fills the
-memory and chat full text by parsing alone, with no embedding. Until then, searches use vectors only.
+Run `memfind index` after upgrading to populate each selected corpus and model. Searches reuse those indexes across sessions.
 
 ## Document collections
 
@@ -248,26 +247,17 @@ top-level `uuid`. A long message is split into chunks that share `line` and `uui
 
 ## On disk
 
-All under `<store>/.memfind/` (with a `.gitignore` of `*`).
+The store keeps its databases under `<store>/.memfind/`.
 
-| File | Schema |
+| File | Contents |
 | --- | --- |
-| `index.json` | `{model, dim, builtAt, items:[{file, theme, title, description, vec[dim]}]}` — the memory index, read whole |
-| `chats.vec` | Raw little-endian `float32[dim]` per item, back to back; item *i* is at `i * dim * 4` bytes. Memory-mapped at search time |
-| `chats.meta.jsonl` | One object per item, in `chats.vec` order: `{i, file, source, session, cwd, role, ts, line, uuid, chunk, text}`. `file` is an absolute native path; `text` is the 300-char preview |
-| `chats.state.json` | `{model, dim, metaVersion, includeAgents, sources (1 claude, 2 codex, 3 both; absent means both), files:[{path, length, lines, lastWriteUtc, itemsFrom, itemsCount}]}` — the incremental state: bytes and lines already consumed per transcript (compressed file size for archives), and the item range they produced |
+| `memfind.db` | Model-specific memory and chat vectors, chat source anchors and checkpoints, document collections and passages, and full-text indexes. SQLite uses WAL mode. |
+| `hits.db` | Durable observations of displays and confirmed opens. Rebuilding the search index preserves the observations. |
+| `index.lock` | Coordinates concurrent indexers for this store. |
 
-Index progress reports processed fragments and characters per second (current interval and
-overall embedding average). Characters count the text supplied to the embedder, excluding
-JSON records and tool output; the count uses .NET UTF-16 string length.
+The first `memfind index` upgrades a v2 search database to v3 in a transaction. Registered collections and existing document vectors survive. The memory indexer can reuse legacy JSON vectors when the model, dimension and source text hash match. The chat indexer rereads the original transcripts. It publishes vectors, metadata and resume offsets together. Old chat sidecars can be retained for rollback.
 
-Each model keeps its own set and inserts its key into the names above: `index.gemma.json`,
-`chats.gemma.vec`, `chats.gemma.meta.jsonl`, `chats.gemma.state.json`, and `.gemma2` likewise.
-Files without a key are left from a removed model; memfind ignores them. `dim` is 768.
-
-`metaVersion` is the layout of `chats.meta.jsonl` (currently **3**). Version 3 adds absolute paths and source tags for mixed Claude/Codex roots. A search against an older one
-fails with `chats.meta.jsonl is old — run: memfind index --rebuild` and exit 1; `index` rebuilds
-from scratch on the mismatch instead.
+Vectors are normalized float32 BLOBs. SQLite Vector performs exact cosine search inside SQLite. Model and collection filters apply before the top-k limit. Hits carry their original source anchors. In `stats --json`, `memoryBytes` and `vecBytes` count vector payload bytes. `dbBytes` is the main database file size. The legacy `metaBytes` and `stateBytes` fields are zero because SQLite now owns that storage.
 
 ## Models
 
@@ -276,7 +266,7 @@ from scratch on the mismatch instead.
 | `gemma` (default) | embeddinggemma-300m, int8 | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` |
 | `gemma2` | EmbeddingGemma 2 (google/embeddinggemma-2), text path, int8 ONNX by onnx-community, pinned revision, SHA-256 checked | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` (Google's) |
 
-gemma2's index files carry `.gemma2` (`index.gemma2.json`, `chats.gemma2.vec`, ...). Its graph also takes
+Gemma 2 has its own model rows in SQLite. Its graph also takes
 image, video and audio features; memfind feeds them empty. See docs/rag.md for the files, hashes and the
 measurements.
 

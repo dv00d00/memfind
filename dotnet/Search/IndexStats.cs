@@ -11,6 +11,8 @@ internal static class IndexStats
     {
         var counts = ModelSpec.All.Select(spec => Count(store, spec)).ToList();
         var main = counts[0];
+        var database = new FileInfo(SearchDatabase.PathFor(store));
+        var databaseBytes = database.Exists ? database.Length : 0;
 
         if (json)
         {
@@ -18,16 +20,16 @@ internal static class IndexStats
             writer.WriteStartObject();
             writer.WriteString("store"u8, store);
             writer.WriteNumber("memories"u8, main.Memories);
-            writer.WriteNumber("memoryBytes"u8, ChatIndex.Size(main.IndexPath));
+            writer.WriteNumber("memoryBytes"u8, main.MemoryBytes);
             writer.WriteString("memoryModel"u8, main.MemoryModel);
             writer.WriteNumber("chatItems"u8, main.ChatItems);
             writer.WriteNumber("transcripts"u8, main.Transcripts);
             writer.WriteString("chatModel"u8, main.State.Model);
             writer.WriteBoolean("includeAgents"u8, main.State.IncludeAgents);
-            writer.WriteNumber("metaVersion"u8, main.State.MetaVersion);
+            writer.WriteNumber("metaVersion"u8, SearchDatabase.SchemaVersion);
             writer.WriteNumber("vecBytes"u8, main.VecSize);
-            writer.WriteNumber("metaBytes"u8, ChatIndex.Size(ChatIndex.MetaPath(store, main.Spec)));
-            writer.WriteNumber("stateBytes"u8, ChatIndex.Size(ChatIndex.StatePath(store, main.Spec)));
+            writer.WriteNumber("metaBytes"u8, 0);
+            writer.WriteNumber("stateBytes"u8, 0);
             writer.WriteNumber("threads"u8, Embedder.Threads);
             writer.WriteNumber("batch"u8, Embedder.BatchSize);
             writer.WriteNumber("cores"u8, Environment.ProcessorCount);
@@ -42,7 +44,7 @@ internal static class IndexStats
                 writer.WriteStartObject();
                 writer.WriteString("key"u8, c.Spec.Key);
                 writer.WriteNumber("memories"u8, c.Memories);
-                writer.WriteNumber("memoryBytes"u8, ChatIndex.Size(c.IndexPath));
+                writer.WriteNumber("memoryBytes"u8, c.MemoryBytes);
                 writer.WriteString("memoryModel"u8, c.MemoryModel);
                 writer.WriteNumber("chatItems"u8, c.ChatItems);
                 writer.WriteNumber("transcripts"u8, c.Transcripts);
@@ -52,7 +54,7 @@ internal static class IndexStats
             }
 
             writer.WriteEndArray();
-            writer.WriteNumber("dbBytes"u8, ChatIndex.Size(SearchDatabase.PathFor(store)));
+            writer.WriteNumber("dbBytes"u8, databaseBytes);
             writer.WriteStartArray("collections"u8);
             foreach (var c in DocIndex.Collections(store, null))
             {
@@ -67,12 +69,10 @@ internal static class IndexStats
         }
 
         Console.WriteLine($"store          {store}");
-        Console.WriteLine($"memories       {main.Memories} items, {ChatIndex.Size(main.IndexPath) / 1024} KB, model {main.MemoryModel}");
-        Console.WriteLine($"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{main.State.MetaVersion}");
+        Console.WriteLine($"memories       {main.Memories} items, {main.MemoryBytes / 1024} KB, model {main.MemoryModel}");
+        Console.WriteLine($"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{SearchDatabase.SchemaVersion}");
         Console.WriteLine($"               agents {(main.State.IncludeAgents ? "included" : "skipped")}");
-        Console.WriteLine($"chats.vec      {main.VecSize / 1048576} MB");
-        Console.WriteLine($"chats.meta     {ChatIndex.Size(ChatIndex.MetaPath(store, main.Spec)) / 1048576} MB");
-        Console.WriteLine($"chats.state    {ChatIndex.Size(ChatIndex.StatePath(store, main.Spec)) / 1024} KB");
+        Console.WriteLine($"chat vectors   {main.VecSize / 1048576} MB");
 
         foreach (var c in counts)
         {
@@ -81,11 +81,11 @@ internal static class IndexStats
                 continue;
             }
 
-            Console.WriteLine($"{"memories." + c.Spec.Key,-14} {c.Memories} items, {ChatIndex.Size(c.IndexPath) / 1024} KB, model {c.MemoryModel}"); 
+            Console.WriteLine($"{"memories." + c.Spec.Key,-14} {c.Memories} items, {c.MemoryBytes / 1024} KB, model {c.MemoryModel}");
             Console.WriteLine($"{"chats." + c.Spec.Key,-14} {c.ChatItems} items from {c.Transcripts} transcripts, {c.VecSize / 1048576} MB vectors");
         }
 
-        Console.WriteLine($"memfind.db     {ChatIndex.Size(SearchDatabase.PathFor(store)) / 1048576} MB (full text; document passages and vectors)");
+        Console.WriteLine($"memfind.db     {databaseBytes / 1048576} MB (full text, passages and vectors)");
         foreach (var c in DocIndex.Collections(store, null))
         {
             Console.WriteLine($"{"docs." + c.Name,-14} {c.Files} files, {c.Passages} passages, models {(c.Models.Count == 0 ? "(none)" : string.Join(',', c.Models))}, {c.Root}");
@@ -97,47 +97,15 @@ internal static class IndexStats
 
     private static Counts Count(string store, ModelSpec spec)
     {
-        var indexPath = Index.PathFor(store, spec);
-        var memories = 0;
-        var memoryModel = "(none)";
-
-        if (File.Exists(indexPath))
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(indexPath));
-            if (document.RootElement.TryGetProperty("items", out var items))
-            {
-                memories = items.GetArrayLength();
-            }
-
-            if (document.RootElement.TryGetProperty("model", out var model))
-            {
-                memoryModel = model.GetString() ?? "";
-            }
-        }
-
+        var (memories, model, bytes) = Index.Stats(store, spec);
+        var (chatItems, vecBytes) = ChatIndex.Stats(store, spec);
         var state = ChatIndex.LoadState(store, spec);
-        var vecSize = ChatIndex.Size(ChatIndex.VecPath(store, spec));
-        var dim = state.Dim > 0 ? state.Dim : spec.Dim;
-        var tracked = state
-            .Files.Select(f => f.Path)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
-
-        return new Counts(
-            Spec: spec,
-            IndexPath: indexPath,
-            Memories: memories,
-            MemoryModel: memoryModel,
-            State: state,
-            VecSize: vecSize,
-            ChatItems: vecSize / (dim * sizeof(float)),
-            Transcripts: tracked
-        );
+        return new Counts(spec, bytes, memories, model, state, vecBytes, chatItems, state.Files.Count);
     }
 
     private sealed record Counts(
         ModelSpec Spec,
-        string IndexPath,
+        long MemoryBytes,
         int Memories,
         string MemoryModel,
         ChatState State,

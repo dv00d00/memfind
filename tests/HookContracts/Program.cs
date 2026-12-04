@@ -19,6 +19,12 @@ using Docs = MemFind.Documents.Docs;
 using HistoryInput = MemFind.Usage.HistoryInput;
 using Index = MemFind.Memories.Index;
 
+if (args is ["--cli", var executable])
+{
+    CliContracts.Run(executable);
+    return;
+}
+
 if (args is ["--bench-transcripts", var corpus])
 {
     TranscriptBenchmark.Run(corpus);
@@ -464,6 +470,7 @@ try
     MetadataContracts(root);
     TranscriptContracts();
     TranscriptStreamContracts.Run(root);
+    ChatVectorContracts.Run(root);
     HitStorageContracts(root);
     SchemaContracts.Run(root);
     HistoryContracts(root);
@@ -490,13 +497,30 @@ try
     }
 
     Check(!ContextHook.Prepared(cache, root, gemma), "missing indexes skip search");
-    var index = Index.PathFor(root, ModelSpec.Gemma);
-    Directory.CreateDirectory(Path.GetDirectoryName(index)!);
-    File.WriteAllText(index, "{}");
-    Check(ContextHook.Prepared(cache, root, gemma), "prepared memory index");
-    File.Delete(index);
-    File.WriteAllText(ChatIndex.VecPath(root, ModelSpec.Gemma), "fixture");
+    using (var db = SearchDatabase.Open(root, true))
+    {
+        Db.Exec(db, "INSERT INTO memory_vector_models VALUES ($m,$dim,'now')", ("$m", ModelSpec.Gemma.Name), ("$dim", ModelSpec.Gemma.Dim));
+        Db.Exec(db, """
+            INSERT INTO memory_vectors(model,file,line,theme,title,description,text_hash,vec)
+            VALUES($m,'fixture',1,'','','','',zeroblob($bytes))
+            """, ("$m", ModelSpec.Gemma.Name), ("$bytes", ModelSpec.Gemma.Dim * sizeof(float)));
+        Check(ContextHook.Prepared(cache, root, gemma), "prepared memory index");
+        Db.Exec(db, "DELETE FROM memory_vectors; DELETE FROM memory_vector_models;");
+    }
+    AddChatFixture(ModelSpec.Gemma);
     Check(ContextHook.Prepared(cache, root, gemma), "prepared chat index alone");
+
+    void AddChatFixture(ModelSpec spec)
+    {
+        using var db = SearchDatabase.Open(root, true);
+        Db.Exec(db, """
+            INSERT INTO chat_vector_models(model,dim,include_agents,sources) VALUES($m,$d,1,3);
+            INSERT INTO chat_vector_files(model,path,file_size,length,lines,last_write,prefix_hash,items_count)
+            VALUES($m,'fixture.jsonl',0,0,0,'',X'',1);
+            INSERT INTO chat_vectors(file_id,line,chunk,vec) VALUES(last_insert_rowid(),1,0,zeroblob($bytes));
+            """, ("$m", spec.Name), ("$d", spec.Dim), ("$bytes", spec.Dim * sizeof(float)));
+    }
+
     foreach (var file in ModelSpec.Gemma.Files)
     {
         var path = Path.Combine(gemmaCache, file.File);
@@ -516,7 +540,7 @@ try
     }
 
     Check(!ContextHook.Prepared(cache, root, both), "every selected model must have its own index");
-    File.WriteAllText(ChatIndex.VecPath(root, ModelSpec.Gemma2), "fixture");
+    AddChatFixture(ModelSpec.Gemma2);
     Check(ContextHook.Prepared(cache, root, both), "both models prepared");
 
     // Deadline: stdin held open blocks the work, so only the budget can end the process.
@@ -898,40 +922,22 @@ static void MetadataContracts(string root)
             Index.Build(store, spec, false, TranscriptSources.All) == 0,
             "legacy metadata migration"
         );
-        var migrated = JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!;
-        Check(
-            migrated.Items.All(item =>
-                item.Timestamp is not null && item.Vec.SequenceEqual(legacy.Items[0].Vec)
-            ),
-            "migration updates dates and reuses vectors"
-        );
+        using var db = SearchDatabase.Open(store, false);
+        var vector = System.Runtime.InteropServices.MemoryMarshal.AsBytes(legacy.Items[0].Vec.AsSpan()).ToArray();
+        Check(Db.Scalar(db, "SELECT count(*) FROM memory_vectors WHERE ts IS NOT NULL AND vec=$vec", ("$vec", vector)) is 3L,
+            "migration updates dates and reuses vectors");
         var changed = date.AddDays(-14);
         File.SetLastWriteTimeUtc(chunked, changed.UtcDateTime);
         Check(Index.Build(store, spec, false, TranscriptSources.All) == 0, "mtime-only reindex");
-        var updated = JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!;
-        Check(
-            updated
-                .Items.Where(item => item.File == chunked)
-                .All(item => item.Timestamp == changed),
-            "mtime-only edit persisted"
-        );
-        Check(
-            updated.Items.All(item => item.Vec.SequenceEqual(legacy.Items[0].Vec)),
-            "mtime never changes embeddings"
-        );
-        var bytes = File.ReadAllText(path);
-        Check(
-            Index.Build(store, spec, false, TranscriptSources.All) == 0
-                && File.ReadAllText(path) == bytes,
-            "unchanged metadata does not rewrite index"
-        );
-        Check(
-            Index.Build(store, spec, false, TranscriptSources.Claude) == 0
-                && JsonSerializer
-                    .Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!
-                    .Items.Count == 1,
-            "claude-only rewrites the memory index without Codex items"
-        );
+        var updated = (string)Db.Scalar(db, "SELECT ts FROM memory_vectors WHERE file=$f", ("$f",chunked))!;
+        Check(DateTimeOffset.Parse(updated) == changed, "mtime-only edit persisted");
+        Check(Db.Scalar(db, "SELECT count(*) FROM memory_vectors WHERE vec=$vec", ("$vec", vector)) is 3L,
+            "mtime never changes embeddings");
+        var before = Db.Scalar(db, "SELECT built_at FROM memory_vector_models");
+        Check(Index.Build(store, spec, false, TranscriptSources.All) == 0
+            && Equals(before, Db.Scalar(db, "SELECT built_at FROM memory_vector_models")), "unchanged index retains its build date");
+        Check(Index.Build(store, spec, false, TranscriptSources.Claude) == 0
+            && Db.Scalar(db, "SELECT count(*) FROM memory_vectors") is 1L, "claude-only removes Codex items");
     }
     finally
     {
