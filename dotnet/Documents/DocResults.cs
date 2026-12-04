@@ -38,3 +38,20 @@ internal sealed record DocHit(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         List<HitLeg>? Models
 );
+
+internal sealed record ShownPassage(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("lineFrom")] int LineFrom,
+    [property: JsonPropertyName("lineTo")] int LineTo,
+    [property: JsonPropertyName("heading")] string Heading,
+    [property: JsonPropertyName("anchor")] bool Anchor,
+    [property: JsonPropertyName("text")] string Text
+);
+
+internal sealed record CollectionInfo(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("root")] string Root,
+    [property: JsonPropertyName("files")] int Files,
+    [property: JsonPropertyName("passages")] int Passages,
+    [property: JsonPropertyName("models")] List<string> Models
+);

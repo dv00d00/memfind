@@ -199,6 +199,7 @@ try
         "twenty-one day half bonus"
     );
     foreach (var age in new[] { 90, 365 })
+    {
         Check(
             Close(
                 ContextHook.Rank(.03, now.AddDays(-age), decay, now),
@@ -206,6 +207,8 @@ try
             ),
             "power-law tail at " + age
         );
+    }
+
     Check(ContextHook.Rank(.03, now, off, now) == .03, "zero boost disables recency");
     Check(
         Close(ContextHook.Rank(.03, now, new RecencyOptions { Boost = .002 }, now), .032),
@@ -441,10 +444,12 @@ try
         }
 
         if (Directory.Exists(root.ToUpperInvariant()))
+        {
             Check(
                 LockProbe(root.ToUpperInvariant()) == "busy",
                 "case aliases cannot bypass writer lock"
             );
+        }
     }
 
     Check(LockProbe(root) == "acquired", "disposing releases writer lock");
@@ -471,7 +476,10 @@ try
     var gemmaCache = Path.Combine(cache, ModelSpec.Gemma.Name);
     Directory.CreateDirectory(gemmaCache);
     foreach (var file in ModelSpec.Gemma.Files)
+    {
         File.WriteAllText(Path.Combine(gemmaCache, file.File), "fixture");
+    }
+
     Check(!ContextHook.Prepared(cache, root, gemma), "missing indexes skip search");
     var index = Index.PathFor(root, ModelSpec.Gemma);
     Directory.CreateDirectory(Path.GetDirectoryName(index)!);
@@ -494,7 +502,10 @@ try
     var gemma2Cache = Path.Combine(cache, ModelSpec.Gemma2.Name);
     Directory.CreateDirectory(gemma2Cache);
     foreach (var file in ModelSpec.Gemma2.Files)
+    {
         File.WriteAllText(Path.Combine(gemma2Cache, file.File), "fixture");
+    }
+
     Check(!ContextHook.Prepared(cache, root, both), "every selected model must have its own index");
     File.WriteAllText(ChatIndex.VecPath(root, ModelSpec.Gemma2), "fixture");
     Check(ContextHook.Prepared(cache, root, both), "both models prepared");
@@ -513,7 +524,9 @@ try
         finally
         {
             if (!inputWorker.HasExited)
+            {
                 inputWorker.Kill(true);
+            }
         }
 
         Check(
@@ -538,7 +551,9 @@ try
         finally
         {
             if (!skipWorker.HasExited)
+            {
                 skipWorker.Kill(true);
+            }
         }
 
         Check(
@@ -771,7 +786,9 @@ static List<RankFusion.Leg> Legs(params (string Model, float Score, int Rank)[] 
 static void Check(bool condition, string reason)
 {
     if (!condition)
+    {
         throw new Exception(reason);
+    }
 }
 
 static ProcessStartInfo Worker(params string[] args)
@@ -783,9 +800,15 @@ static ProcessStartInfo Worker(params string[] args)
         RedirectStandardError = true,
     };
     if (Path.GetFileNameWithoutExtension(start.FileName) == "dotnet")
+    {
         start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+    }
+
     foreach (var arg in args)
+    {
         start.ArgumentList.Add(arg);
+    }
+
     return start;
 }
 
@@ -1110,6 +1133,7 @@ static void HistoryContracts(string root)
         3
     );
     foreach (var exit in new[] { 0, 1 })
+    {
         x.Read(
             Element(
                 new
@@ -1141,17 +1165,22 @@ static void HistoryContracts(string root)
             ),
             4 + exit
         );
+    }
+
     Check(
         seen.Count == 4 && seen.All(e => e.Hit.File == "test note.md"),
         "both providers reconstruct the same memory identity"
     );
     foreach (var (session, turn) in new[] { ("claude-s", "turn-c"), ("codex-s", "turn-x") })
+    {
         Check(
             seen.Where(e => e.Session == session && e.Turn == turn)
                 .Select(e => e.Action)
                 .SequenceEqual(["shown", "opened"]),
             "exposure and successful read share one turn; failures are excluded"
         );
+    }
+
     foreach (var interrupted in new[] { true, false })
     {
         var id = "ps-" + interrupted;

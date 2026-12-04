@@ -32,6 +32,7 @@ var lexical = true;
 var hookFts = false;
 
 for (var i = 0; i < args.Length; i++)
+{
     switch (args[i])
     {
         case "--help" or "-h" or "/?":
@@ -49,8 +50,8 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--claude-projects"
-        or "--codex-sessions"
-        or "--codex-memories":
+            or "--codex-sessions"
+            or "--codex-memories":
             var flag = args[i];
             if (i + 1 >= args.Length)
             {
@@ -60,11 +61,18 @@ for (var i = 0; i < args.Length; i++)
 
             var path = Paths.Expand(args[++i]);
             if (flag == "--claude-projects")
+            {
                 Paths.ClaudeProjects = path;
+            }
             else if (flag == "--codex-sessions")
+            {
                 Paths.CodexSessions = path;
+            }
             else
+            {
                 Paths.CodexMemories = path;
+            }
+
             break;
 
         case "-k":
@@ -81,7 +89,7 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--memory-only"
-        or "--memories":
+            or "--memories":
             memoryOnly = true;
             break;
 
@@ -101,6 +109,7 @@ for (var i = 0; i < args.Length; i++)
             foreach (
                 var source in i + 1 < args.Length ? args[++i].Split(',') : Array.Empty<string>()
             )
+            {
                 if (source.Trim().Equals("claude", StringComparison.OrdinalIgnoreCase))
                 {
                     sources |= TranscriptSources.Claude;
@@ -116,6 +125,7 @@ for (var i = 0; i < args.Length; i++)
                     );
                     return 2;
                 }
+            }
 
             if (sources == 0)
             {
@@ -282,6 +292,7 @@ for (var i = 0; i < args.Length; i++)
             words.Add(args[i]);
             break;
     }
+}
 
 ModelSpec[] specs;
 if (model is null)
@@ -331,6 +342,7 @@ if (words[0] == "backfill-hits")
 
 if (words.Count == 1 && words[0] == "context-hook")
     // The hook's own default is three hits per source, not the CLI's five.
+{
     return ContextHook.Run(
         store,
         specs,
@@ -341,6 +353,7 @@ if (words.Count == 1 && words[0] == "context-hook")
         hookFts,
         gpu
     );
+}
 
 if (words.Count == 1 && words[0] == "serve")
 {
@@ -369,40 +382,67 @@ if (words.Count == 1 && words[0] == "index")
         foreach (var spec in specs)
         {
             if (!chatsOnly)
+            {
                 code = Index.Build(store, spec, gpu, sources);
+            }
+
             if (code == 0 && !memoryOnly)
+            {
                 code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
+            }
+
             if (code != 0)
+            {
                 break;
+            }
         }
 
         if (code == 0 && !chatsOnly)
+        {
             code = MemoryTextIndex.Sync(store, sources);
+        }
+
         if (code == 0 && !memoryOnly)
+        {
             code = ChatTextIndex.Sync(store, rebuild, includeAgents, sources);
+        }
     }
 
     // Registered collections get their passages and full text refreshed with everything else; their vectors
     // only under --docs/--collection, so a SessionStart `memfind index` never embeds documents on the CPU.
     if (code == 0 && !chatsOnly && !memoryOnly)
+    {
         code = DocIndex.Build(store, collection, specs, gpu, rebuild, docs);
+    }
+
     return code;
 }
 
 if (words.Count > 0 && words[0] == "collection")
 {
     if (words.Count == 4 && words[1] == "add")
+    {
         return DocIndex.Add(store, words[2], words[3]);
+    }
+
     if (words.Count == 3 && words[1] == "remove")
+    {
         return DocIndex.Remove(store, words[2]);
+    }
+
     if (words.Count == 2 && words[1] == "list")
+    {
         return DocIndex.List(store, json, stdout);
+    }
+
     Console.Error.WriteLine("collection needs: add <name> <folder> | remove <name> | list");
     return 2;
 }
 
 if (words.Count == 1 && words[0] == "stats")
+{
     return IndexStats.Run(store, json, stdout);
+}
 
 if (words.Count > 0 && words[0] == "show")
 {
@@ -422,7 +462,9 @@ if (words.Count > 0 && words[0] == "show")
     }
 
     if (anchor[..colon].EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+    {
         return DocIndex.Show(store, anchor[..colon], showLine, context, json, stdout);
+    }
 
     return Show.Run(
         anchor[..colon],
@@ -456,6 +498,7 @@ try
 
     if (docs)
         // Without --model, documents are searched with every model that has vectors for them.
+    {
         return DocIndex.Search(
             store,
             model is null ? DocIndex.Models(store, collection) : specs,
@@ -467,14 +510,24 @@ try
             embedders,
             stdout
         );
+    }
+
     if (chatsOnly)
+    {
         return ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
+    }
+
     if (memoryOnly)
+    {
         return Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
+    }
 
     var code = Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
     if (!json)
+    {
         Console.WriteLine();
+    }
+
     var chatCode = ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
     return code == 0 || chatCode == 0 ? 0 : 1;
 }

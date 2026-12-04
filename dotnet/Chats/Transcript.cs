@@ -31,7 +31,10 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
             FileOptions.SequentialScan
         );
         if (!IsCompressed(path))
+        {
             return stream;
+        }
+
         try
         {
             return new DecompressionStream(stream);
@@ -54,7 +57,10 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
         var length = 0;
         int next;
         while (length < header.Length && (next = reader.Read()) >= 0 && next != '\n')
+        {
             header[length++] = (char)next;
+        }
+
         try
         {
             using var document = JsonDocument.Parse(new string(header, 0, length));
@@ -94,9 +100,15 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     {
         message = Chats.Message.Empty;
         if (Agent && !includeAgents)
+        {
             return false;
+        }
+
         if (!Codex)
+        {
             return Chats.TryReadKept(line, includeAgents, out message);
+        }
+
         try
         {
             var reader = new Utf8JsonReader(line);
@@ -107,25 +119,38 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
                 || !root.TryGetProperty("payload", out var payload)
                 || Get(payload, "type") != "message"
             )
+            {
                 return false;
+            }
+
             var role = Get(payload, "role");
             if (
                 role is not ("user" or "assistant")
                 || !payload.TryGetProperty("content", out var content)
                 || content.ValueKind != JsonValueKind.Array
             )
+            {
                 return false;
+            }
+
             var texts = new List<string>();
             foreach (var part in content.EnumerateArray())
+            {
                 if (
                     Get(part, "type") is "input_text" or "output_text"
                     && Get(part, "text") is { Length: > 0 } text
                 )
+                {
                     texts.Add(text);
+                }
+            }
 
             var body = string.Join("\n\n", texts).Trim();
             if (body.Length == 0 || ImportedToolRecord(body))
+            {
                 return false;
+            }
+
             message = new Chats.Message
             {
                 Role = role,

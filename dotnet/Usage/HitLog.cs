@@ -43,6 +43,7 @@ internal sealed class HitLog : IDisposable
             SqliteSchema.Apply(db, "hits-v1");
             // Early unversioned logs have either, both or neither of these columns.
             foreach (var column in new[] { "provider", "turn" })
+            {
                 if (
                     Db.Scalar(
                         db,
@@ -51,7 +52,10 @@ internal sealed class HitLog : IDisposable
                     )
                     is null
                 )
+                {
                     SqliteSchema.Apply(db, $"hits-v1-add-{column}");
+                }
+            }
         }
 
         transaction.Commit();
@@ -87,7 +91,9 @@ internal sealed class HitLog : IDisposable
             ("$turn", turn)
         );
         if (eventId is null)
+        {
             return false;
+        }
 
         for (var i = 0; i < hits.Count; i++)
         {

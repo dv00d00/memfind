@@ -6,7 +6,6 @@ namespace MemFind.Usage;
 
 internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 {
-    private const string Literal = "\"(?:[^\"\\\\]|\\\\.)*\"";
     private readonly Dictionary<string, Call> calls = [];
     private bool copied;
     private DateTimeOffset? forkTime;
@@ -40,7 +39,10 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         }
 
         if (session == null)
+        {
             return;
+        }
+
         if (type == "event_msg" && kind == "task_started")
         {
             if (
@@ -50,14 +52,20 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                 && start.TryGetInt64(out var seconds)
                 && seconds >= fork.ToUnixTimeSeconds()
             )
+            {
                 copied = false;
+            }
+
             turn = String(a, "turn_id");
             calls.Clear();
             return;
         }
 
         if (copied)
+        {
             return;
+        }
+
         if (type == "turn_context")
         {
             turn = String(a, "turn_id");
@@ -69,19 +77,25 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         var currentTurn = String(meta, "turn_id") ?? String(a, "turn_id") ?? turn;
         var at = UnixTime(meta, "create_time", 1000) ?? Timestamp(record);
         if (at == null)
+        {
             return;
+        }
+
         if (type == "event_msg")
         {
             if (
                 kind == "item_completed"
                 && (String(a, "thread_id") is not { } thread || thread == session)
             )
+            {
                 Completed(
                     Field(a, "item"),
                     currentTurn,
                     UnixTime(a, "completed_at_ms", 1) ?? at.Value,
                     line
                 );
+            }
+
             if (kind is "task_complete" or "turn_aborted")
             {
                 turn = null;
@@ -92,13 +106,19 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         }
 
         if (type != "response_item")
+        {
             return;
+        }
+
         if (kind == "message" && String(a, "role") == "developer")
         {
             var content = Field(a, "content");
             var kinds = Field(meta, "content_item_kinds");
             if (content.ValueKind != JsonValueKind.Array || kinds.ValueKind != JsonValueKind.Array)
+            {
                 return;
+            }
+
             for (var i = 0; i < content.GetArrayLength(); i++)
             {
                 if (
@@ -106,15 +126,22 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                     || kinds[i].ValueKind != JsonValueKind.String
                     || kinds[i].GetString() != "hooks.additional_context"
                 )
+                {
                     continue;
+                }
+
                 if (
                     String(content[i], "type") != "input_text"
                     || String(content[i], "text") is not { } block
                     || !block.StartsWith("memfind:", StringComparison.Ordinal)
                 )
+                {
                     continue;
+                }
+
                 var hits = input.Displayed(block);
                 if (hits.Count > 0)
+                {
                     input.Emit(
                         session,
                         currentTurn,
@@ -123,13 +150,17 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                         "shown",
                         hits
                     );
+                }
             }
 
             return;
         }
 
         if (String(a, "call_id") is not { } id)
+        {
             return;
+        }
+
         if (
             (
                 kind == "function_call"
@@ -139,7 +170,9 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         {
             var command = Arguments(a, kind == "custom_tool_call", out var workdir);
             if (command != null && input.CommandRead(command, workdir ?? cwd) is { } hit)
+            {
                 calls[id] = new Call(command, workdir ?? cwd, currentTurn, hit);
+            }
         }
         else if (
             kind is "function_call_output" or "custom_tool_call_output"
@@ -154,17 +187,26 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
     private void Completed(JsonElement item, string? currentTurn, DateTimeOffset at, long line)
     {
         if (String(item, "type") != "CommandExecution")
+        {
             return;
+        }
+
         var argv = Field(item, "command");
         if (argv.ValueKind != JsonValueKind.Array || argv.GetArrayLength() < 3)
+        {
             return;
+        }
+
         var n = argv.GetArrayLength();
         if (
             argv[0].ValueKind != JsonValueKind.String
             || argv[n - 1].ValueKind != JsonValueKind.String
             || argv[n - 2].ValueKind != JsonValueKind.String
         )
+        {
             return;
+        }
+
         var shell = Path.GetFileNameWithoutExtension(argv[0].GetString())?.ToLowerInvariant();
         var flag = argv[n - 2].GetString();
         if (
@@ -173,7 +215,10 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                 && string.Equals(flag, "-Command", StringComparison.OrdinalIgnoreCase)
             ) && !(shell is "sh" or "bash" or "zsh" && flag is "-c" or "-lc")
         )
+        {
             return;
+        }
+
         var command = argv[n - 1].GetString()!;
         var workdir = String(item, "cwd") ?? cwd;
         var id = String(item, "id");
@@ -186,15 +231,17 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                 && pair.Value.Turn == currentTurn
             );
             if (match.Key != null)
+            {
                 calls.Remove(match.Key);
+            }
         }
 
-        if (
-            String(item, "status") == "completed"
+        if (String(item, "status") == "completed"
             && SuccessFields(item, "aggregated_output")
-            && input.CommandRead(command, workdir) is { } hit
-        )
+            && input.CommandRead(command, workdir) is { } hit)
+        {
             input.Emit(session!, currentTurn, Key(id, line), at, "opened", [hit]);
+        }
     }
 
     private static string? Arguments(JsonElement a, bool wrapper, out string? workdir)
@@ -206,10 +253,16 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             {
                 var script = String(a, "input");
                 if (script == null || script.Length > 8192)
+                {
                     return null;
+                }
+
                 var match = DirectExec().Match(script);
                 if (!match.Success)
+                {
                     return null;
+                }
+
                 if (match.Groups["cwd"].Success)
                 {
                     using var dir = JsonDocument.Parse(match.Groups["cwd"].Value);
@@ -229,6 +282,8 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             return null;
         }
     }
+    
+    private const string Literal = "\"(?:[^\"\\\\]|\\\\.)*\"";
 
     [GeneratedRegex(
         """^\s*text\(\s*await\s+tools\.exec_command\(\s*\{\s*"?cmd"?\s*:\s*(?<cmd>"""
@@ -241,44 +296,45 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 
     private static bool Successful(JsonElement result, bool wrapper)
     {
-        if (result.ValueKind == JsonValueKind.Object)
-            return !wrapper && SuccessFields(result, "output");
-        if (result.ValueKind == JsonValueKind.Array)
+        return result.ValueKind switch
         {
-            if (
-                wrapper
-                && result.GetArrayLength() == 2
-                && String(result[0], "text") is { } header
-                && header.StartsWith("Script completed\n", StringComparison.Ordinal)
-                && String(result[1], "text") is { } body
-            )
-                return JsonSuccess(body);
-            if (!wrapper && result.GetArrayLength() == 1 && String(result[0], "text") is { } text)
-                return NativeSuccess(text);
-            return false;
-        }
-
-        return !wrapper
-            && result.ValueKind == JsonValueKind.String
-            && NativeSuccess(result.GetString()!);
+            JsonValueKind.Object => !wrapper && SuccessFields(result, "output"),
+            JsonValueKind.Array when wrapper && result.GetArrayLength() == 2 &&
+                                     String(result[0], "text") is { } header &&
+                                     header.StartsWith("Script completed\n", StringComparison.Ordinal) &&
+                                     String(result[1], "text") is { } body => JsonSuccess(body),
+            JsonValueKind.Array when !wrapper && result.GetArrayLength() == 1 && String(result[0], "text") is { } text
+                => NativeSuccess(text),
+            JsonValueKind.Array => false,
+            _ => !wrapper && result.ValueKind == JsonValueKind.String && NativeSuccess(result.GetString()!)
+        };
     }
 
     private static bool NativeSuccess(string text)
     {
         if (text.StartsWith('{'))
+        {
             return JsonSuccess(text);
+        }
+
         using var reader = new StringReader(text);
         if (
             reader.ReadLine()?.StartsWith("Chunk ID: ", StringComparison.Ordinal) != true
             || reader.ReadLine()?.StartsWith("Wall time: ", StringComparison.Ordinal) != true
             || reader.ReadLine() != "Process exited with code 0"
         )
+        {
             return false;
+        }
+
         var marker = reader.ReadLine();
         if (marker?.StartsWith("Original token count: ", StringComparison.Ordinal) == true)
+        {
             marker = reader.ReadLine();
+        }
+
         return marker is "Output:" or "Final output:"
-            && !string.IsNullOrWhiteSpace(reader.ReadToEnd());
+               && !string.IsNullOrWhiteSpace(reader.ReadToEnd());
     }
 
     private static bool JsonSuccess(string text)
@@ -305,7 +361,10 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
     private static string Key(string? id, long line)
     {
         if (string.IsNullOrEmpty(id))
+        {
             return "line/" + line;
+        }
+
         var suffix = id.StartsWith("exec-", StringComparison.Ordinal)
             ? id[5..]
             : id[(id.IndexOf('_') + 1)..];
@@ -342,7 +401,10 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             Field(obj, name) is not { ValueKind: JsonValueKind.Number } n
             || !n.TryGetDouble(out var value)
         )
+        {
             return null;
+        }
+
         var ms = value * factor;
         return ms is >= -62135596800000 and <= 253402300799999
             ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms)

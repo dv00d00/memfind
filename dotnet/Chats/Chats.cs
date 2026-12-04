@@ -21,7 +21,10 @@ internal static class Chats
     {
         var files = new List<string>();
         if (Directory.Exists(root))
+        {
             Walk(root, includeAgents, files);
+        }
+
         files.Sort(StringComparer.OrdinalIgnoreCase);
         return files;
     }
@@ -29,24 +32,35 @@ internal static class Chats
     private static void Walk(string dir, bool includeAgents, List<string> files)
     {
         foreach (var file in Directory.EnumerateFiles(dir))
+        {
             if (
                 file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
                 || Transcript.IsCompressed(file)
             )
+            {
                 files.Add(file);
+            }
+        }
 
         foreach (var sub in new DirectoryInfo(dir).EnumerateDirectories())
         {
             var name = sub.Name;
             if (name.StartsWith('_') || name.StartsWith('.'))
+            {
                 continue;
+            }
+
             if (!includeAgents && name.Equals("subagents", StringComparison.OrdinalIgnoreCase))
+            {
                 continue;
+            }
 
             // Each project dir holds a `memory` junction into the memory store, where this index writes
             // chats.meta.jsonl — following it would index our own output, once per junction.
             if (sub.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
                 continue;
+            }
 
             Walk(sub.FullName, includeAgents, files);
         }
@@ -73,7 +87,9 @@ internal static class Chats
         }
 
         if (stream.CanSeek)
+        {
             stream.Position = from;
+        }
 
         var buffer = new byte[ReadChunk];
         var filled = 0;
@@ -98,18 +114,26 @@ internal static class Chats
                     {
                         consumed++;
                         if (b == '\n')
+                        {
                             break;
+                        }
                     }
 
                     if (b < 0)
+                    {
                         break;
+                    }
+
                     continue;
                 }
             }
 
             var read = stream.Read(buffer, filled, buffer.Length - filled);
             if (read <= 0)
+            {
                 break;
+            }
+
             filled += read;
 
             var start = 0;
@@ -117,16 +141,23 @@ internal static class Chats
             {
                 var nl = buffer.AsSpan(start, filled - start).IndexOf((byte)'\n');
                 if (nl < 0)
+                {
                     break;
+                }
 
                 var line = buffer.AsSpan(start, nl);
                 start += nl + 1;
                 result.Lines++;
 
                 if (line.Length > 0 && line[^1] == (byte)'\r')
+                {
                     line = line[..^1];
+                }
+
                 if (line.Length == 0)
+                {
                     continue;
+                }
 
                 ReadLine(
                     line,
@@ -142,7 +173,9 @@ internal static class Chats
             consumed += start;
             filled -= start;
             if (filled > 0)
+            {
                 Buffer.BlockCopy(buffer, start, buffer, 0, filled);
+            }
         }
 
         result.Consumed = consumed;
@@ -160,7 +193,9 @@ internal static class Chats
     )
     {
         if (!transcript.TryRead(line, number, includeAgents, out var message))
+        {
             return;
+        }
 
         var chunks = Chunk(message.Text, transcript.Codex ? 1 : MinChars);
         for (var i = 0; i < chunks.Count; i++)
@@ -216,20 +251,28 @@ internal static class Chats
     {
         var reader = new Utf8JsonReader(line, true, default);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
             return false;
+        }
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             if (reader.TokenType != JsonTokenType.PropertyName)
+            {
                 return false;
+            }
 
             var isType = reader.ValueTextEquals("type"u8);
             if (!reader.Read())
+            {
                 return false;
+            }
 
             if (isType)
+            {
                 return reader.TokenType == JsonTokenType.String
-                    && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
+                       && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
+            }
 
             reader.Skip();
         }
@@ -243,106 +286,189 @@ internal static class Chats
 
         var reader = new Utf8JsonReader(line, true, default);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
             return false;
+        }
 
         List<string>? texts = null;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             if (reader.TokenType != JsonTokenType.PropertyName)
+            {
                 return false;
+            }
 
             if (reader.ValueTextEquals("isSidechain"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (!includeAgents && reader.TokenType == JsonTokenType.True)
+                {
                     return false;
+                }
             }
             else if (reader.ValueTextEquals("isMeta"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.True)
+                {
                     return false;
+                }
             }
             else if (reader.ValueTextEquals("timestamp"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Ts = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("cwd"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Cwd = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("uuid"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Uuid = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("sessionId"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Session = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("message"u8))
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 if (reader.TokenType == JsonTokenType.StartObject)
+                {
                     ReadMessageObject(ref reader, ref message, ref texts);
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else
             {
                 if (!reader.Read())
+                {
                     return false;
+                }
+
                 reader.Skip();
             }
         }
 
         if (texts is null || texts.Count == 0)
+        {
             return false;
+        }
+
         if (message.Model == "<synthetic>")
+        {
             return false;
+        }
+
         if (message.Role.Length == 0)
+        {
             message.Role = "user";
+        }
 
         var text = Clean(string.Join("\n\n", texts));
         if (text.Length < (message.Role == "assistant" ? AssistantMinChars : MinChars))
+        {
             return false;
+        }
+
         if (text == "No response requested.")
+        {
             return false;
+        }
+
         if (text.StartsWith("<command-name>", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (text.StartsWith("<local-command-stdout>", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (text.StartsWith("<local-command-caveat>", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (text.StartsWith("[Request interrupted", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (text.StartsWith("<task-notification>", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (text.StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal))
+        {
             return false;
+        }
 
         message.Text = text;
         return true;
@@ -357,36 +483,58 @@ internal static class Chats
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             if (reader.TokenType != JsonTokenType.PropertyName)
+            {
                 return;
+            }
 
             if (reader.ValueTextEquals("role"u8))
             {
                 if (!reader.Read())
+                {
                     return;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Role = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("model"u8))
             {
                 if (!reader.Read())
+                {
                     return;
+                }
+
                 if (reader.TokenType == JsonTokenType.String)
+                {
                     message.Model = reader.GetString() ?? "";
+                }
                 else
+                {
                     reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("content"u8))
             {
                 if (!reader.Read())
+                {
                     return;
+                }
+
                 ReadContent(ref reader, ref texts);
             }
             else
             {
                 if (!reader.Read())
+                {
                     return;
+                }
+
                 reader.Skip();
             }
         }
@@ -422,14 +570,18 @@ internal static class Chats
             while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
             {
                 if (reader.TokenType != JsonTokenType.PropertyName)
+                {
                     return;
+                }
 
                 var typeProperty = reader.ValueTextEquals("type"u8);
                 var textProperty = reader.ValueTextEquals("text"u8);
                 var nameProperty = reader.ValueTextEquals("name"u8);
                 var inputProperty = reader.ValueTextEquals("input"u8);
                 if (!reader.Read())
+                {
                     return;
+                }
 
                 if (typeProperty)
                 {
@@ -466,7 +618,9 @@ internal static class Chats
             }
 
             if (isText && text is not null)
+            {
                 (texts ??= []).Add(text);
+            }
         }
     }
 
@@ -479,12 +633,16 @@ internal static class Chats
     {
         var depth = reader.CurrentDepth;
         while (reader.Read() && reader.CurrentDepth > depth)
+        {
             if (
                 reader.TokenType == JsonTokenType.String
                 && reader.GetString() is { Length: > 0 } value
                 && !string.IsNullOrWhiteSpace(value)
             )
+            {
                 (texts ??= []).Add(value);
+            }
+        }
     }
 
     private static string Clean(string text)
@@ -493,7 +651,9 @@ internal static class Chats
         {
             var start = text.IndexOf("<system-reminder>", StringComparison.Ordinal);
             if (start < 0)
+            {
                 break;
+            }
 
             var end = text.IndexOf("</system-reminder>", start, StringComparison.Ordinal);
             text =
@@ -516,14 +676,20 @@ internal static class Chats
             {
                 var tail = text[pos..].Trim();
                 if (tail.Length >= minChars)
+                {
                     chunks.Add(tail);
+                }
+
                 break;
             }
 
             var end = FindBreak(text, pos);
             var chunk = text[pos..end].Trim();
             if (chunk.Length >= minChars)
+            {
                 chunks.Add(chunk);
+            }
+
             pos = end;
         }
 
@@ -537,15 +703,23 @@ internal static class Chats
 
         var paragraph = text.LastIndexOf("\n\n", high - 1, high - low, StringComparison.Ordinal);
         if (paragraph >= low)
+        {
             return paragraph + 2;
+        }
 
         for (var i = high - 1; i > low; i--)
         {
             var c = text[i];
             if (c is not ('.' or '!' or '?' or ';' or '\n'))
+            {
                 continue;
+            }
+
             if (i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]))
+            {
                 continue;
+            }
+
             return i + 1;
         }
 

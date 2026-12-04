@@ -268,6 +268,8 @@ internal static class RetrievalContracts
     private static void Check(bool condition, string message)
     {
         if (!condition)
+        {
             throw new InvalidOperationException(message);
+        }
     }
 }

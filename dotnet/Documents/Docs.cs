@@ -21,6 +21,7 @@ internal static partial class Docs
         var meta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var start = 0;
         if (lines.Length > 0 && lines[0].Trim() == "---")
+        {
             for (var i = 1; i < lines.Length; i++)
             {
                 if (lines[i].Trim() is "---" or "...")
@@ -31,8 +32,11 @@ internal static partial class Docs
 
                 var m = FrontMatterRe().Match(lines[i]);
                 if (m.Success)
+                {
                     meta[m.Groups[1].Value] = Unquote(m.Groups[2].Value.Trim());
+                }
             }
+        }
 
         return new DocParse(meta, Split(lines, start));
     }
@@ -48,9 +52,13 @@ internal static partial class Docs
         void Flush()
         {
             if (units.Count == 0)
+            {
                 return;
+            }
+
             var body = string.Join('\n', units.Select(u => u.Text)).Trim();
             if (body.Any(char.IsLetterOrDigit))
+            {
                 passages.Add(
                     new DocPassage(
                         units.Min(u => u.From) + 1,
@@ -59,6 +67,8 @@ internal static partial class Docs
                         body
                     )
                 );
+            }
+
             units.Clear();
             length = 0;
         }
@@ -66,11 +76,20 @@ internal static partial class Docs
         void Add(Unit unit)
         {
             if (unit.Text.Length == 0)
+            {
                 return;
+            }
+
             if (units.Count > 0 && length + unit.Text.Length + 1 > MaxChars)
+            {
                 Flush();
+            }
+
             if (units.Count == 0)
+            {
                 heading = string.Join(" > ", stack.Where(s => !string.IsNullOrEmpty(s)));
+            }
+
             units.Add(unit);
             length += unit.Text.Length + 1;
         }
@@ -80,16 +99,24 @@ internal static partial class Docs
             if (block.Kind == Kind.Heading)
             {
                 if (length >= MinChars)
+                {
                     Flush();
+                }
+
                 stack[block.Level] = block.Title;
                 for (var level = block.Level + 1; level < stack.Length; level++)
+                {
                     stack[level] = "";
+                }
+
                 Add(new Unit(block.From, block.To, block.Title));
                 continue;
             }
 
             foreach (var unit in Units(lines, block))
+            {
                 Add(unit);
+            }
         }
 
         Flush();
@@ -120,7 +147,10 @@ internal static partial class Docs
                     end < lines.Length
                     && !lines[end].TrimStart().StartsWith(fence, StringComparison.Ordinal)
                 )
+                {
                     end++;
+                }
+
                 end = Math.Min(end, lines.Length - 1);
                 yield return new Block(Kind.Code, i, end);
                 i = end + 1;
@@ -145,7 +175,10 @@ internal static partial class Docs
             {
                 var end = i;
                 while (end + 1 < lines.Length && lines[end + 1].TrimStart().StartsWith('|'))
+                {
                     end++;
+                }
+
                 yield return new Block(Kind.PipeTable, i, end);
                 i = end + 1;
                 continue;
@@ -159,7 +192,9 @@ internal static partial class Docs
                 {
                     depth += Count(lines[end], "<table") - Count(lines[end], "</table>");
                     if (depth <= 0)
+                    {
                         break;
+                    }
                 }
 
                 end = Math.Min(end, lines.Length - 1);
@@ -181,7 +216,10 @@ internal static partial class Docs
                     || HeadingRe().IsMatch(next)
                     || next.Contains("<table", StringComparison.OrdinalIgnoreCase)
                 )
+                {
                     break;
+                }
+
                 stop++;
             }
 
@@ -208,16 +246,25 @@ internal static partial class Docs
             case Kind.PipeTable:
                 header = (block.From, block.From);
                 if (block.From + 1 <= block.To && SeparatorRe().IsMatch(lines[block.From + 1]))
+                {
                     header = (block.From, block.From + 1);
+                }
+
                 for (var i = header.To + 1; i <= block.To; i++)
+                {
                     rows.Add((i, i));
+                }
+
                 break;
             case Kind.HtmlTable:
                 var head = -1;
                 for (var i = block.From; i <= block.To; i++)
                 {
                     if (lines[i].Contains("<tbody", StringComparison.OrdinalIgnoreCase))
+                    {
                         break;
+                    }
+
                     if (lines[i].Contains("</thead>", StringComparison.OrdinalIgnoreCase))
                     {
                         head = i;
@@ -233,7 +280,10 @@ internal static partial class Docs
                         head < block.To
                         && !lines[head].Contains("<tr", StringComparison.OrdinalIgnoreCase)
                     )
+                    {
                         head++;
+                    }
+
                     header = (block.From, head - 1);
                     head--;
                 }
@@ -244,6 +294,7 @@ internal static partial class Docs
 
                 var from = head + 1;
                 for (var i = from; i <= block.To; i++)
+                {
                     if (
                         lines[i].Contains("</tr>", StringComparison.OrdinalIgnoreCase)
                         || i == block.To
@@ -252,11 +303,15 @@ internal static partial class Docs
                         rows.Add((from, i));
                         from = i + 1;
                     }
+                }
 
                 break;
             default:
                 for (var i = block.From; i <= block.To; i++)
+                {
                     rows.Add((i, i));
+                }
+
                 break;
         }
 
@@ -269,7 +324,10 @@ internal static partial class Docs
         IEnumerable<Unit> Emit()
         {
             if (group.Count == 0)
+            {
                 yield break;
+            }
+
             var body = string.Join('\n', group.Select(g => g.Text));
             var text = headerText.Length > 0 ? headerText + "\n" + body : body;
             var unitFrom = first && header.To >= header.From ? header.From : group[0].From;
@@ -283,31 +341,46 @@ internal static partial class Docs
         {
             var text = Clean(Join(lines, from, to));
             if (text.Length == 0)
+            {
                 continue;
+            }
+
             if (text.Length > budget)
             {
                 foreach (var unit in Emit())
+                {
                     yield return unit;
+                }
+
                 // One row or line longer than a passage: cut it by characters, each piece under the header.
                 for (var at = 0; at < text.Length; at += budget)
                 {
                     group.Add((from, to, text.Substring(at, Math.Min(budget, text.Length - at))));
                     foreach (var unit in Emit())
+                    {
                         yield return unit;
+                    }
                 }
 
                 continue;
             }
 
             if (size + text.Length + 1 > budget)
+            {
                 foreach (var unit in Emit())
+                {
                     yield return unit;
+                }
+            }
+
             group.Add((from, to, text));
             size += text.Length + 1;
         }
 
         foreach (var unit in Emit())
+        {
             yield return unit;
+        }
     }
 
     private static string Join(string[] lines, int from, int to)
@@ -323,7 +396,10 @@ internal static partial class Docs
             at >= 0;
             at = line.IndexOf(tag, at + tag.Length, StringComparison.OrdinalIgnoreCase)
         )
+        {
             n++;
+        }
+
         return n;
     }
 
@@ -348,11 +424,16 @@ internal static partial class Docs
                 SeparatorRe().IsMatch(line)
                 || (line.Trim('|', ' ').Length == 0 && line.Contains('|'))
             )
+            {
                 continue;
+            }
+
             if (line.Length == 0)
             {
                 if (++blank > 1 || output.Length == 0)
+                {
                     continue;
+                }
             }
             else
             {
@@ -375,9 +456,15 @@ internal static partial class Docs
     private static string Unquote(string s)
     {
         if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+        {
             return s[1..^1].Replace("\\\\", "\\").Replace("\\\"", "\"");
+        }
+
         if (s.Length >= 2 && s[0] == '\'' && s[^1] == '\'')
+        {
             return s[1..^1].Replace("''", "'");
+        }
+
         return s;
     }
 

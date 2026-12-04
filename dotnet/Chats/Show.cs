@@ -59,7 +59,10 @@ internal static class Show
         for (var i = 0; i < messages.Count; i++)
         {
             if (i > 0)
+            {
                 Console.WriteLine();
+            }
+
             var message = messages[i];
             var time = DateTimeOffset.TryParse(message.Ts, out var parsed)
                 ? parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
@@ -114,17 +117,28 @@ internal static class Show
 
                     int b;
                     while ((b = stream.ReadByte()) >= 0)
+                    {
                         if (b == '\n')
+                        {
                             break;
+                        }
+                    }
+
                     if (b < 0)
+                    {
                         break;
+                    }
+
                     continue;
                 }
             }
 
             var read = stream.Read(buffer, filled, buffer.Length - filled);
             if (read <= 0)
+            {
                 break;
+            }
+
             filled += read;
 
             var start = 0;
@@ -132,14 +146,18 @@ internal static class Show
             {
                 var nl = buffer.AsSpan(start, filled - start).IndexOf((byte)'\n');
                 if (nl < 0)
+                {
                     break;
+                }
 
                 var line = buffer.AsSpan(start, nl);
                 start += nl + 1;
                 number++;
 
                 if (line.Length > 0 && line[^1] == (byte)'\r')
+                {
                     line = line[..^1];
+                }
 
                 var message = Chats.Message.Empty;
                 var keep =
@@ -174,7 +192,9 @@ internal static class Show
                     {
                         before.Enqueue(item);
                         if (before.Count > context)
+                        {
                             before.Dequeue();
+                        }
                     }
                 }
 
@@ -187,7 +207,9 @@ internal static class Show
 
             filled -= start;
             if (filled > 0)
+            {
                 Buffer.BlockCopy(buffer, start, buffer, 0, filled);
+            }
         }
     }
 

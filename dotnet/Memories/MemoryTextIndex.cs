@@ -19,7 +19,10 @@ internal static class MemoryTextIndex
     public static int Sync(string root, TranscriptSources sources)
     {
         if (!Directory.Exists(root))
+        {
             return 0;
+        }
+
         var sw = Stopwatch.StartNew();
         var docs = Store.Parse(root, sources);
         using var c = SearchDatabase.Open(root, true);
@@ -67,7 +70,9 @@ internal static class MemoryTextIndex
             {
                 var end = text.IndexOf("\n---", 3, StringComparison.Ordinal);
                 if (end > 0)
+                {
                     text = text[(end + 4)..];
+                }
             }
 
             return text;
@@ -103,10 +108,16 @@ internal static class MemoryTextIndex
     {
         var list = new List<(string, int, float)>();
         if (SearchDatabase.Match(query) is not { } match || !SearchDatabase.Exists(root))
+        {
             return list;
+        }
+
         using var c = SearchDatabase.Open(root, false, ReaderBusyMs);
         if (!SearchDatabase.Ready(c))
+        {
             return list;
+        }
+
         using var command = Db.Command(
             c,
             """
@@ -118,7 +129,10 @@ internal static class MemoryTextIndex
         );
         using var reader = command.ExecuteReader();
         while (reader.Read())
+        {
             list.Add((reader.GetString(0), reader.GetInt32(1), (float)-reader.GetDouble(2)));
+        }
+
         return list;
     }
 }

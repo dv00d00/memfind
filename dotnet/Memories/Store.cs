@@ -25,7 +25,9 @@ internal static class Store
         {
             var fileName = Path.GetFileName(path);
             if (string.Equals(fileName, "MEMORY.md", StringComparison.OrdinalIgnoreCase))
+            {
                 continue;
+            }
 
             var (name, description, type) = ReadFrontMatter(path);
             var title = name;
@@ -36,12 +38,17 @@ internal static class Store
             {
                 theme = p.Theme;
                 if (!string.IsNullOrWhiteSpace(p.Title))
+                {
                     title = p.Title;
+                }
+
                 hook = p.Hook;
             }
 
             if (string.IsNullOrWhiteSpace(title))
+            {
                 title = Path.GetFileNameWithoutExtension(fileName);
+            }
 
             docs.Add(
                 new MemoryDoc(
@@ -57,20 +64,28 @@ internal static class Store
         }
 
         if (sources.HasFlag(TranscriptSources.Codex))
+        {
             docs.AddRange(ParseCodex(Paths.CodexMemories));
+        }
+
         return docs;
     }
 
     private static IEnumerable<MemoryDoc> ParseCodex(string root)
     {
         if (!Directory.Exists(root))
+        {
             yield break;
+        }
+
         var files = new List<string>();
         foreach (var name in new[] { "MEMORY.md", "memory_summary.md" })
         {
             var path = Path.Combine(root, name);
             if (File.Exists(path))
+            {
                 files.Add(path);
+            }
         }
 
         foreach (
@@ -83,7 +98,9 @@ internal static class Store
         {
             var path = Path.Combine(root, directory);
             if (Directory.Exists(path))
+            {
                 files.AddRange(Directory.GetFiles(path, "*.md", SearchOption.AllDirectories));
+            }
         }
 
         foreach (var file in files.Distinct(Paths.Comparer).OrderBy(p => p, Paths.Comparer))
@@ -100,7 +117,10 @@ internal static class Store
                 }
 
                 if (lines[start].StartsWith('#'))
+                {
                     title = lines[start].TrimStart('#', ' ');
+                }
+
                 var end = start + 1;
                 var length = lines[start].Length;
                 while (
@@ -144,6 +164,7 @@ internal static class Store
 
         var indexDir = Path.Combine(root, "index");
         if (Directory.Exists(indexDir))
+        {
             foreach (
                 var indexFile in Directory.GetFiles(indexDir, "*.md", SearchOption.TopDirectoryOnly)
             )
@@ -151,10 +172,13 @@ internal static class Store
                 var theme = Path.GetFileNameWithoutExtension(indexFile);
                 Scan(indexFile, theme, "../", map);
             }
+        }
 
         var memoryIndex = Path.Combine(root, "MEMORY.md");
         if (File.Exists(memoryIndex))
+        {
             Scan(memoryIndex, "MEMORY", "", map);
+        }
 
         return map;
     }
@@ -171,11 +195,15 @@ internal static class Store
         {
             var prefix = m.Groups["prefix"].Success ? "../" : "";
             if (prefix != expectedPrefix)
+            {
                 continue;
+            }
 
             var file = m.Groups["file"].Value;
             if (map.ContainsKey(file))
+            {
                 continue;
+            }
 
             var title = m.Groups[1].Value.Trim();
             var hook = line[(m.Index + m.Length)..].Trim();
@@ -189,11 +217,13 @@ internal static class Store
     {
         s = s.TrimStart();
         foreach (var dash in new[] { "\u2014", "\u2013", "-" })
+        {
             if (s.StartsWith(dash, StringComparison.Ordinal))
             {
                 s = s[dash.Length..].TrimStart();
                 break;
             }
+        }
 
         return s.Trim();
     }
@@ -206,13 +236,17 @@ internal static class Store
 
         var lines = ReadLines(path);
         if (lines.Count == 0 || lines[0].Trim() != "---")
+        {
             return (name, description, type);
+        }
 
         for (var i = 1; i < lines.Count; i++)
         {
             var line = lines[i];
             if (line.Trim() == "---")
+            {
                 break;
+            }
 
             if (line.StartsWith("name:", StringComparison.Ordinal))
             {
@@ -226,7 +260,9 @@ internal static class Store
             {
                 var m = TypeRe.Match(line);
                 if (m.Success && type.Length == 0)
+                {
                     type = Unquote(m.Groups["v"].Value);
+                }
             }
         }
 
@@ -237,7 +273,10 @@ internal static class Store
     {
         s = s.Trim();
         if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+        {
             s = s[1..^1];
+        }
+
         return s.Trim();
     }
 

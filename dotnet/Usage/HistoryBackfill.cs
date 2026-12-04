@@ -17,7 +17,10 @@ internal static class HistoryBackfill
         using var log = new HitLog(database);
         var failures = 0;
         if (providers.HasFlag(TranscriptSources.Claude))
+        {
             Scan("claude", Chats.Chats.Discover(Paths.ClaudeProjects, includeAgents));
+        }
+
         if (providers.HasFlag(TranscriptSources.Codex))
         {
             var paths = Chats.Chats.Discover(Paths.CodexSessions, includeAgents);
@@ -39,10 +42,14 @@ internal static class HistoryBackfill
                 rows = 0,
                 duplicates = 0;
             foreach (var path in paths)
+            {
                 try
                 {
                     if (!includeAgents && provider == "codex" && Transcript.Inspect(path).Agent)
+                    {
                         continue;
+                    }
+
                     using var reader = new StreamReader(Transcript.Open(path));
                     using var transaction = log.BeginBatch();
                     long added = 0,
@@ -53,7 +60,10 @@ internal static class HistoryBackfill
                         (session, turn, key, at, action, results) =>
                         {
                             if (results.Count == 0)
+                            {
                                 return;
+                            }
+
                             // Inherited family copies retain globally unique tool IDs. Ordinals are local to a session.
                             var scope = key.StartsWith("global:", StringComparison.Ordinal)
                                 ? ""
@@ -104,7 +114,9 @@ internal static class HistoryBackfill
                         using (record)
                         {
                             if (record.RootElement.ValueKind == JsonValueKind.Object)
+                            {
                                 read(record.RootElement, line);
+                            }
                         }
                     }
 
@@ -120,6 +132,7 @@ internal static class HistoryBackfill
                     failures++;
                     Console.Error.WriteLine($"Unable to read {path}: {e.Message}");
                 }
+            }
 
             Console.WriteLine(
                 $"{provider}: {files} transcripts, {inserted} new events, {rows} new hits, "

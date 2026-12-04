@@ -37,10 +37,16 @@ internal sealed partial class HistoryInput(
         using var reader = new StringReader(block);
         var header = reader.ReadLine();
         if (header == "<system-reminder>")
+        {
             header = reader.ReadLine();
+        }
+
         const string wrapper = "UserPromptSubmit hook additional context: ";
         if (header?.StartsWith(wrapper, StringComparison.Ordinal) == true)
+        {
             header = header[wrapper.Length..];
+        }
+
         var tagged = header == PromptHook.ContextHook.Header;
         const string suffix = ") - Read the relevant ones before searching the filesystem:";
         var root = memory;
@@ -50,7 +56,10 @@ internal sealed partial class HistoryInput(
                 header?.StartsWith(MemoryHeader, StringComparison.Ordinal) != true
                 || !header.EndsWith(suffix, StringComparison.Ordinal)
             )
+            {
                 return hits;
+            }
+
             root = header[MemoryHeader.Length..^suffix.Length];
         }
 
@@ -58,12 +67,21 @@ internal sealed partial class HistoryInput(
         {
             var match = DisplayRow().Match(row);
             if (!match.Success)
+            {
                 break;
+            }
+
             var source = match.Groups["source"].Value;
             if (tagged ? source == "" : source != "" && !(header == ChatHeader && source == "chat"))
+            {
                 break;
+            }
+
             if (source == "")
+            {
                 source = "memory";
+            }
+
             var path = match.Groups["file"].Value;
             var number = match.Groups["line"];
             long line = 0;
@@ -72,9 +90,13 @@ internal sealed partial class HistoryInput(
                 || (!number.Success && source != "memory")
                 || (number.Success && (!long.TryParse(number.Value, out line) || line <= 0))
             )
+            {
                 break;
+            }
+
             var hit = Resolve(path, line, source == "memory" ? root : null, source);
             if (hit != null)
+            {
                 hits.Add(
                     hit with
                     {
@@ -84,6 +106,7 @@ internal sealed partial class HistoryInput(
                         ),
                     }
                 );
+            }
         }
 
         return hits;
@@ -110,7 +133,10 @@ internal sealed partial class HistoryInput(
                 && !Transcript.IsCompressed(file)
             )
         )
+        {
             return null;
+        }
+
         try
         {
             string path;
@@ -118,13 +144,21 @@ internal sealed partial class HistoryInput(
                 file.StartsWith("~/", StringComparison.Ordinal)
                 || file.StartsWith("~\\", StringComparison.Ordinal)
             )
+            {
                 path = Paths.Expand(file);
+            }
             else if (Path.IsPathFullyQualified(file))
+            {
                 path = Path.GetFullPath(file);
+            }
             else if (cwd != null && Path.IsPathFullyQualified(cwd) && !Path.IsPathRooted(file))
+            {
                 path = Path.GetFullPath(file, cwd);
+            }
             else
+            {
                 return null;
+            }
 
             if (markdown)
             {
@@ -136,7 +170,10 @@ internal sealed partial class HistoryInput(
                         || Relative(Path.Combine(Paths.CodexHome, "memories_v2"), path) != null
                     )
                 )
+                {
                     fileKey = path;
+                }
+
                 if (fileKey == null && Relative(Paths.ClaudeProjects, path) is { } project)
                 {
                     var parts = project.Split(Path.DirectorySeparatorChar, 3);
@@ -144,9 +181,12 @@ internal sealed partial class HistoryInput(
                     {
                         var alias = Path.Combine(Paths.ClaudeProjects, parts[0], parts[1]);
                         if (!links.TryGetValue(alias, out var target))
+                        {
                             links[alias] = target = Directory
                                 .ResolveLinkTarget(alias, true)
                                 ?.FullName;
+                        }
+
                         if (
                             target != null
                             && Paths.Comparer.Equals(
@@ -154,7 +194,9 @@ internal sealed partial class HistoryInput(
                                 memory
                             )
                         )
+                        {
                             fileKey = parts[2];
+                        }
                     }
                 }
 
@@ -171,7 +213,10 @@ internal sealed partial class HistoryInput(
                     : parts.Contains("subagents", Paths.Comparer) ? "agent"
                     : null;
                 if (source == null || (displayed != null && source != displayed))
+                {
                     return null;
+                }
+
                 return new SearchHit(source, path, line, null, null, null);
             }
 
@@ -180,7 +225,10 @@ internal sealed partial class HistoryInput(
                 && Relative(Path.Combine(Paths.CodexSessions, "..", "archived_sessions"), path)
                     == null
             )
+            {
                 return null;
+            }
+
             var codex = displayed;
             if (codex == null && !codexSources.TryGetValue(path, out codex))
             {
@@ -198,7 +246,10 @@ internal sealed partial class HistoryInput(
                     archived + ".zst",
                 }.FirstOrDefault(File.Exists);
                 if (readable == null)
+                {
                     return null;
+                }
+
                 var metadata = Transcript.Inspect(readable);
                 codexSources[path] = codex = metadata.Codex ? metadata.Source : null;
             }
@@ -252,14 +303,23 @@ internal sealed partial class HistoryInput(
                 ']',
             ]) >= 0
         )
+        {
             return null;
+        }
+
         command = command.Trim();
         var match = ReadCommand().Match(command);
         if (match.Success)
+        {
             return Opened(Argument(match), cwd: cwd);
+        }
+
         match = ShowCommand().Match(command);
         if (!match.Success)
+        {
             return null;
+        }
+
         var anchor = Argument(match);
         var colon = anchor.LastIndexOf(':');
         return

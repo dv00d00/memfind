@@ -14,9 +14,12 @@ internal static class Index
     private static IndexFile? Load(string path)
     {
         if (!Loaded.TryGetValue(path, out var index))
+        {
             Loaded[path] = index = File.Exists(path)
                 ? JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)
                 : null;
+        }
+
         return index;
     }
 
@@ -58,9 +61,13 @@ internal static class Index
             };
 
             if (reusable is not null && reusable.TryGetValue((doc.File, hash), out var reused))
+            {
                 item.Vec = reused.Vec;
+            }
             else
+            {
                 pending.Add((items.Count, doc.Text));
+            }
 
             items.Add(item);
         }
@@ -129,7 +136,10 @@ internal static class Index
     private static IndexFile? LoadExisting(string path)
     {
         if (!File.Exists(path))
+        {
             return null;
+        }
+
         try
         {
             return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile);
@@ -147,19 +157,29 @@ internal static class Index
     )
     {
         if (old is null || old.Model != spec.Name || old.Dim != spec.Dim)
+        {
             return null;
+        }
 
         var map = new Dictionary<(string, string), IndexItem>();
         foreach (var item in old.Items)
+        {
             if (item.TextHash.Length > 0)
+            {
                 map.TryAdd((item.File, item.TextHash), item);
+            }
+        }
+
         return map;
     }
 
     private static bool SameItems(List<IndexItem> a, List<IndexItem> b)
     {
         if (a.Count != b.Count)
+        {
             return false;
+        }
+
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -173,7 +193,9 @@ internal static class Index
                 || x.Description != y.Description
                 || x.TextHash != y.TextHash
             )
+            {
                 return false;
+            }
         }
 
         return true;
@@ -194,7 +216,10 @@ internal static class Index
     {
         var path = PathFor(root, spec);
         if (File.Exists(path))
+        {
             Embedder.Preload(embedders, spec);
+        }
+
         var index = Load(path);
 
         if (index is null || index.Items.Count == 0)
@@ -225,7 +250,9 @@ internal static class Index
     {
         var hits = Hits(root, specs, query, k, embedders, lexical);
         if (hits is null)
+        {
             return 1;
+        }
 
         if (json)
         {
@@ -279,9 +306,11 @@ internal static class Index
     {
         var text = lexical ? MemoryTextIndex.Search(root, query, 3 * k) : [];
         if (specs.Length == 1 && text.Count == 0)
+        {
             return Rank(root, specs[0], query, k, embedders)
                 ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null))
                 .ToList();
+        }
 
         var fused = new RankFusion<(string File, int Line, string Hash), IndexItem>();
         var legs = 0;
@@ -290,7 +319,10 @@ internal static class Index
         {
             var hits = Rank(root, spec, query, 3 * k, embedders);
             if (hits is null)
+            {
                 continue;
+            }
+
             legs++;
 
             for (var rank = 1; rank <= hits.Count; rank++)
@@ -302,7 +334,9 @@ internal static class Index
         }
 
         if (legs == 0)
+        {
             return null;
+        }
 
         if (text.Count > 0)
         {
@@ -310,12 +344,18 @@ internal static class Index
             var items = new Dictionary<(string File, int Line), IndexItem>();
             foreach (var spec in specs)
             foreach (var item in Load(PathFor(root, spec))?.Items ?? [])
+            {
                 items.TryAdd((item.File, item.Line), item);
+            }
+
             for (var rank = 1; rank <= text.Count; rank++)
             {
                 var (file, line, score) = text[rank - 1];
                 if (!items.TryGetValue((file, line), out var item))
+                {
                     continue;
+                }
+
                 var key = (item.File, item.Line, item.TextHash);
                 fused.Add(key, item, "fts", score, rank, RankFusion.LexicalWeight);
             }
@@ -334,7 +374,10 @@ internal static class Index
         var n = Math.Min(a.Length, b.Length);
         float sum = 0;
         for (var i = 0; i < n; i++)
+        {
             sum += a[i] * b[i];
+        }
+
         return sum;
     }
 

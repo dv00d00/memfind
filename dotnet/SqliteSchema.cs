@@ -8,9 +8,12 @@ internal static class SqliteSchema
     {
         var version = (long)Db.Scalar(db, "PRAGMA user_version")!;
         if (version < 0 || version > supported)
+        {
             throw new InvalidDataException(
                 $"{db.DataSource} has schema {version}; this version of memfind supports up to {supported}."
             );
+        }
+
         return version;
     }
 

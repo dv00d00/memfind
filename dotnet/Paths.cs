@@ -27,12 +27,17 @@ internal static class Paths
     public static string Expand(string path)
     {
         if (path == "~")
+        {
             path = Home;
+        }
         else if (
             path.StartsWith("~/", StringComparison.Ordinal)
             || path.StartsWith("~\\", StringComparison.Ordinal)
         )
+        {
             path = Path.Combine(Home, path[2..]);
+        }
+
         return Path.GetFullPath(Environment.ExpandEnvironmentVariables(path));
     }
 }

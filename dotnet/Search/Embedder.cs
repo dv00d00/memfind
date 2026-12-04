@@ -25,8 +25,6 @@ internal sealed class Embedder : IDisposable
             ? gpuBatch
             : 16;
 
-    private static int _threads = Math.Max(1, Environment.ProcessorCount / 2);
-
     private static readonly string[] CudaLibraries =
     [
         "cudart64_13.dll",
@@ -68,9 +66,12 @@ internal sealed class Embedder : IDisposable
         var wanted = new[] { "input_ids", "attention_mask", "token_type_ids" };
         _inputNames = wanted.Where(n => session.InputMetadata.ContainsKey(n)).ToArray();
         if (_inputNames.Length == 0)
+        {
             throw new InvalidOperationException(
                 "model exposes none of input_ids/attention_mask/token_type_ids"
             );
+        }
+
         _emptyInputs = session
             .InputMetadata.Where(input => !wanted.Contains(input.Key))
             .Select(input =>
@@ -91,11 +92,7 @@ internal sealed class Embedder : IDisposable
     public static bool AllowDownloads { get; set; } = true;
 
     /// <summary>Intra-op threads per session and the degree of parallelism used while parsing.</summary>
-    public static int Threads
-    {
-        get => _threads;
-        set => _threads = QueryThreads = Math.Max(1, value);
-    }
+    public static int Threads { get; set => field = QueryThreads = Math.Max(1, value); } = Math.Max(1, Environment.ProcessorCount / 2);
 
     public static int QueryThreads { get; private set; } = 4;
 
@@ -117,7 +114,9 @@ internal sealed class Embedder : IDisposable
     public static void Preload(Dictionary<ModelSpec, Task<Embedder>> embedders, ModelSpec spec)
     {
         if (!embedders.ContainsKey(spec) && !QueryVectors.ContainsKey(spec))
+        {
             embedders[spec] = Task.Run(() => Load(spec, query: true));
+        }
     }
 
     /// <summary>The query vector for <paramref name="spec" />: a precomputed one, else the query session's.</summary>
@@ -136,7 +135,10 @@ internal sealed class Embedder : IDisposable
     public static Embedder ForQuery(Dictionary<ModelSpec, Task<Embedder>> embedders, ModelSpec spec)
     {
         if (!embedders.TryGetValue(spec, out var loading))
+        {
             embedders[spec] = loading = Task.FromResult(Load(spec, query: true));
+        }
+
         return loading.GetAwaiter().GetResult();
     }
 
@@ -147,11 +149,13 @@ internal sealed class Embedder : IDisposable
     public static void DisposeAll(Dictionary<ModelSpec, Task<Embedder>> embedders)
     {
         foreach (var loading in embedders.Values)
+        {
             try
             {
                 loading.GetAwaiter().GetResult().Dispose();
             }
             catch (Exception) when (loading.IsFaulted) { }
+        }
     }
 
     public static Embedder Load(ModelSpec spec, bool gpu = false, bool query = false)
@@ -180,11 +184,15 @@ internal sealed class Embedder : IDisposable
         options.IntraOpNumThreads = threads;
         options.InterOpNumThreads = 1;
         if (query)
+        {
             options.AddSessionConfigEntry("session.disable_prepacking", "1");
+        }
 
         var cuda = gpu && TryEnableCuda(options);
         if (cuda)
+        {
             Console.Error.WriteLine($"cuda enabled, batch {GpuBatchSize}");
+        }
 
         var model = Path.Combine(dir, spec.ModelFile);
         return new Embedder(
@@ -247,7 +255,10 @@ internal sealed class Embedder : IDisposable
             .Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll)))
             .ToList();
         if (cudnn is null)
+        {
             missing.Add("cudnn64_9.dll");
+        }
+
         if (cudnn is null || cuda is null || missing.Count > 0)
         {
             Console.Error.WriteLine(
@@ -282,20 +293,30 @@ internal sealed class Embedder : IDisposable
     private static string? FindDirectory(string? preferred, string marker, string[] roots)
     {
         if (preferred is not null && File.Exists(Path.Combine(preferred, marker)))
+        {
             return preferred;
+        }
 
         foreach (var root in roots)
         {
             if (File.Exists(Path.Combine(root, marker)))
+            {
                 return root;
+            }
+
             if (!Directory.Exists(root))
+            {
                 continue;
+            }
+
             var hit = Directory
                 .EnumerateFiles(root, marker, SearchOption.AllDirectories)
                 .OrderDescending()
                 .FirstOrDefault();
             if (hit is not null)
+            {
                 return Path.GetDirectoryName(hit);
+            }
         }
 
         return null;
@@ -304,16 +325,22 @@ internal sealed class Embedder : IDisposable
     private static void EnsureFile(string path, string url, string? sha256 = null)
     {
         if (File.Exists(path) && new FileInfo(path).Length > 0)
+        {
             return;
+        }
 
         if (!AllowDownloads)
+        {
             throw new FileNotFoundException("model file unavailable in offline mode", path);
+        }
 
         Console.Error.WriteLine($"downloading {Path.GetFileName(path)} from {url}");
 
         var tmp = path + ".tmp";
         if (File.Exists(tmp))
+        {
             File.Delete(tmp);
+        }
 
         using var handler = new HttpClientHandler { AllowAutoRedirect = true };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(20) };
@@ -341,9 +368,13 @@ internal sealed class Embedder : IDisposable
                 {
                     lastReport = read;
                     if (total > 0)
+                    {
                         Console.Error.WriteLine($"  {read / 1048576} MB / {total / 1048576} MB");
+                    }
                     else
+                    {
                         Console.Error.WriteLine($"  {read / 1048576} MB");
+                    }
                 }
             }
         }
@@ -376,9 +407,15 @@ internal sealed class Embedder : IDisposable
 
         var result = new int[ids.Count];
         for (var i = 0; i < result.Length; i++)
+        {
             result[i] = ids[i];
+        }
+
         if (result.Length == maxTokens && charsConsumed < text.Length)
+        {
             result[^1] = _sepId;
+        }
+
         return result;
     }
 
@@ -416,7 +453,10 @@ internal sealed class Embedder : IDisposable
     {
         var order = new int[tokens.Count];
         for (var i = 0; i < order.Length; i++)
+        {
             order[i] = i;
+        }
+
         Array.Sort(order, (a, b) => tokens[a].Length.CompareTo(tokens[b].Length));
 
         var batch = new int[_batch][];
@@ -428,17 +468,25 @@ internal sealed class Embedder : IDisposable
         {
             var count = Math.Min(_batch, order.Length - from);
             for (var i = 0; i < count; i++)
+            {
                 batch[i] = tokens[order[from + i]];
+            }
 
             RunBatch(_session, batch, 0, count, pooled, 0);
 
             for (var i = 0; i < count; i++)
+            {
                 Array.Copy(pooled, (long)i * Dim, destination, (long)order[from + i] * Dim, Dim);
+            }
 
             done += count;
             if (characters is not null)
+            {
                 for (var i = 0; i < count; i++)
+                {
                     chars += characters[order[from + i]];
+                }
+            }
 
             progress?.Invoke(done, chars);
         }
@@ -455,7 +503,9 @@ internal sealed class Embedder : IDisposable
     {
         var maxLen = 1;
         for (var i = 0; i < count; i++)
+        {
             maxLen = Math.Max(maxLen, batch[offset + i].Length);
+        }
 
         var dims = new[] { count, maxLen };
         var inputs = new List<NamedOnnxValue>(_inputNames.Length);
@@ -471,7 +521,9 @@ internal sealed class Embedder : IDisposable
                         var ids = batch[offset + i];
                         var row = i * maxLen;
                         for (var j = 0; j < maxLen; j++)
+                        {
                             data[row + j] = j < ids.Length ? ids[j] : _padId;
+                        }
                     }
 
                     break;
@@ -481,7 +533,9 @@ internal sealed class Embedder : IDisposable
                         var len = batch[offset + i].Length;
                         var row = i * maxLen;
                         for (var j = 0; j < len; j++)
+                        {
                             data[row + j] = 1L;
+                        }
                     }
 
                     break;
@@ -491,12 +545,14 @@ internal sealed class Embedder : IDisposable
         }
 
         foreach (var (name, empty) in _emptyInputs)
+        {
             inputs.Add(
                 NamedOnnxValue.CreateFromTensor(
                     name,
                     new DenseTensor<float>(Array.Empty<float>(), empty)
                 )
             );
+        }
 
         using var results = session.Run(inputs, new[] { _outputName });
         var tensor = results.First().AsTensor<float>();
@@ -514,23 +570,35 @@ internal sealed class Embedder : IDisposable
         {
             for (var i = 0; i < count; i++)
             for (var j = 0; j < Dim; j++)
+            {
                 destination[(destinationIndex + i) * Dim + j] = tensor[i, j];
+            }
         }
 
         for (var i = 0; i < count; i++)
+        {
             Normalize(destination.AsSpan((destinationIndex + i) * Dim, Dim));
+        }
     }
 
     private static void Normalize(Span<float> v)
     {
         double sum = 0;
         foreach (var x in v)
+        {
             sum += (double)x * x;
+        }
+
         var norm = Math.Sqrt(sum);
         if (norm <= 0)
+        {
             return;
+        }
+
         for (var i = 0; i < v.Length; i++)
+        {
             v[i] = (float)(v[i] / norm);
+        }
     }
 
     private delegate IReadOnlyList<int> Encoder(string text, int maxTokens, out int charsConsumed);

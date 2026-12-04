@@ -30,9 +30,11 @@ internal static class SchemaContracts
                 != "opened"
             || Db.Scalar(db, "PRAGMA user_version") is not 1L
         )
+        {
             throw new InvalidDataException(
                 "Upgrading the unversioned hit log lost the observation or version."
             );
+        }
 
         Db.Exec(db, "PRAGMA user_version = 100");
         foreach (var prepare in new[] { HitLog.PrepareSchema, SearchDatabase.PrepareSchema })
@@ -53,6 +55,8 @@ internal static class SchemaContracts
             Db.Scalar(db, "PRAGMA user_version") is not 100L
             || Db.Scalar(db, "SELECT COUNT(*) FROM events") is not 1L
         )
+        {
             throw new InvalidOperationException("Changed a newer database.");
+        }
     }
 }

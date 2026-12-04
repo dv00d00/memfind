@@ -59,7 +59,10 @@ internal static class DocIndex
         using var tx = c.BeginTransaction();
         var ids = Ids(c, "SELECT id FROM doc_files WHERE collection = $c", name);
         foreach (var id in ids)
+        {
             DropFile(c, id);
+        }
+
         var removed = Db.Exec(c, "DELETE FROM collections WHERE name = $c", ("$c", name));
         tx.Commit();
         if (removed == 0)
@@ -87,13 +90,19 @@ internal static class DocIndex
         }
 
         foreach (var r in rows)
+        {
             Console.WriteLine(
                 $"{r.Name, -16} {r.Files, 5} files {r.Passages, 7} passages  {string.Join(',', r.Models)}  {r.Root}"
             );
+        }
+
         if (rows.Count == 0)
+        {
             Console.Error.WriteLine(
                 "no collections — add one: memfind collection add <name> <folder>"
             );
+        }
+
         return 0;
     }
 
@@ -101,10 +110,16 @@ internal static class DocIndex
     {
         var list = new List<CollectionInfo>();
         if (!SearchDatabase.Exists(root))
+        {
             return list;
+        }
+
         using var c = SearchDatabase.Open(root, false);
         if (!SearchDatabase.Ready(c))
+        {
             return list;
+        }
+
         using var command = Db.Command(
             c,
             """
@@ -118,6 +133,7 @@ internal static class DocIndex
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
+            {
                 list.Add(
                     new CollectionInfo(
                         reader.GetString(0),
@@ -127,6 +143,7 @@ internal static class DocIndex
                         []
                     )
                 );
+            }
         }
 
         foreach (var info in list)
@@ -138,7 +155,9 @@ internal static class DocIndex
             );
             using var reader = models.ExecuteReader();
             while (reader.Read())
+            {
                 info.Models.Add(ModelSpec.ByName(reader.GetString(0))?.Key ?? reader.GetString(0));
+            }
         }
 
         return list;
@@ -164,7 +183,10 @@ internal static class DocIndex
         using var command = Db.Command(c, sql, ("$c", collection));
         using var reader = command.ExecuteReader();
         while (reader.Read())
+        {
             ids.Add(reader.GetInt64(0));
+        }
+
         return ids;
     }
 
@@ -185,9 +207,12 @@ internal static class DocIndex
         if (!SearchDatabase.Exists(root))
         {
             if (only is not null)
+            {
                 Console.Error.WriteLine(
                     $"no collection {only} — add it: memfind collection add {only} <folder>"
                 );
+            }
+
             return only is null ? 0 : 1;
         }
 
@@ -203,15 +228,20 @@ internal static class DocIndex
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
+            {
                 collections.Add((reader.GetString(0), reader.GetString(1)));
+            }
         }
 
         if (collections.Count == 0)
         {
             if (only is not null)
+            {
                 Console.Error.WriteLine(
                     $"no collection {only} — add it: memfind collection add {only} <folder>"
                 );
+            }
+
             return only is null ? 0 : 1;
         }
 
@@ -233,18 +263,26 @@ internal static class DocIndex
         {
             foreach (var spec in specs)
             foreach (var (name, _) in collections)
+            {
                 if (embed)
+                {
                     Embed(c, name, spec, gpu, embedders);
+                }
                 else if (Missing(c, name, spec) is > 0 and var missing)
+                {
                     Console.Error.WriteLine(
                         $"collection {name}: {missing} passages without {spec.Key} vectors "
-                            + $"(full text is current) — run: memfind index --collection {name} --model {spec.Key} --gpu"
+                        + $"(full text is current) — run: memfind index --collection {name} --model {spec.Key} --gpu"
                     );
+                }
+            }
         }
         finally
         {
             foreach (var embedder in embedders.Values)
+            {
                 embedder.Dispose();
+            }
         }
 
         Db.Exec(c, "PRAGMA wal_checkpoint(TRUNCATE)");
@@ -268,12 +306,14 @@ internal static class DocIndex
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
+            {
                 known[reader.GetString(1)] = (
                     reader.GetInt64(0),
                     reader.GetInt64(2),
                     reader.GetString(3),
                     reader.GetString(4)
                 );
+            }
         }
 
         var present = new HashSet<string>(Paths.Comparer);
@@ -324,10 +364,12 @@ internal static class DocIndex
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
+                    {
                         reuse.TryAdd(
                             (reader.GetString(1), reader.GetString(0)),
                             (byte[])reader.GetValue(2)
                         );
+                    }
                 }
 
                 DropFile(c, old.Id);
@@ -407,7 +449,10 @@ internal static class DocIndex
                 foreach (var ((model, h), blob) in reuse)
                 {
                     if (h != hash)
+                    {
                         continue;
+                    }
+
                     vec.Parameters["$m"].Value = model;
                     vec.Parameters["$id"].Value = id;
                     vec.Parameters["$v"].Value = blob;
@@ -424,7 +469,10 @@ internal static class DocIndex
         foreach (var (path, old) in known)
         {
             if (present.Contains(path))
+            {
                 continue;
+            }
+
             using var tx = c.BeginTransaction();
             DropFile(c, old.Id);
             tx.Commit();
@@ -544,7 +592,9 @@ internal static class DocIndex
         }
 
         if (!embedders.TryGetValue(spec, out var embedder))
+        {
             embedders[spec] = embedder = Embedder.Load(spec, gpu);
+        }
 
         var sw = Stopwatch.StartNew();
         const int slice = 1024;
@@ -662,26 +712,38 @@ internal static class DocIndex
         foreach (var spec in specs)
         {
             if (!embedders.ContainsKey(spec) && !Embedder.QueryVectors.ContainsKey(spec))
+            {
                 continue;
+            }
+
             var q = Embedder.QueryVector(embedders, spec, query);
             legs.Add((spec.Key, 1f, Scan(c, spec, q, collection, pool)));
         }
 
         if (lexical && SearchDatabase.Match(query) is { } match)
+        {
             legs.Add(("fts", RankFusion.LexicalWeight, Lexical(c, match, collection, pool)));
+        }
+
         if (legs.Count == 0)
+        {
             return null;
+        }
 
         if (legs.Count == 1)
+        {
             return legs[0].Ranked.Take(k).Select(r => new Hit(r.Id, r.Score, null)).ToList();
+        }
 
         var fused = new RankFusion<long, long>();
         foreach (var (name, weight, ranked) in legs)
+        {
             for (var rank = 1; rank <= ranked.Count; rank++)
             {
                 var (id, score) = ranked[rank - 1];
                 fused.Add(id, id, name, score, rank, weight);
             }
+        }
 
         return fused
             .Values.OrderByDescending(h => h.Score)
@@ -705,23 +767,36 @@ internal static class DocIndex
             : "SELECT v.passage_id, v.v FROM doc_vec v JOIN doc_passages p ON p.id = v.passage_id WHERE v.model = ?1 AND p.collection = ?2";
         var db = c.Handle!;
         if (raw.sqlite3_prepare_v2(db, sql, out var stmt) != raw.SQLITE_OK)
+        {
             throw new InvalidOperationException(raw.sqlite3_errmsg(db).utf8_to_string());
+        }
+
         var top = new PriorityQueue<long, float>();
         try
         {
             raw.sqlite3_bind_text(stmt, 1, spec.Name);
             if (collection is not null)
+            {
                 raw.sqlite3_bind_text(stmt, 2, collection);
+            }
+
             while (raw.sqlite3_step(stmt) == raw.SQLITE_ROW)
             {
                 var blob = raw.sqlite3_column_blob(stmt, 1);
                 if (blob.Length != spec.Dim * sizeof(float))
+                {
                     continue;
+                }
+
                 var score = TensorPrimitives.Dot(q.AsSpan(), MemoryMarshal.Cast<byte, float>(blob));
                 if (top.Count < n)
+                {
                     top.Enqueue(raw.sqlite3_column_int64(stmt, 0), score);
+                }
                 else if (top.TryPeek(out _, out var lowest) && score > lowest)
+                {
                     top.EnqueueDequeue(raw.sqlite3_column_int64(stmt, 0), score);
+                }
             }
         }
         finally
@@ -731,7 +806,10 @@ internal static class DocIndex
 
         var list = new List<(long, float)>(top.Count);
         while (top.TryDequeue(out var id, out var score))
+        {
             list.Add((id, score));
+        }
+
         list.Reverse();
         return list;
     }
@@ -759,7 +837,10 @@ internal static class DocIndex
         );
         using var reader = command.ExecuteReader();
         while (reader.Read())
+        {
             list.Add((reader.GetInt64(0), (float)-reader.GetDouble(1)));
+        }
+
         return list;
     }
 
@@ -783,7 +864,9 @@ internal static class DocIndex
 
         var hits = Hits(root, specs, query, k, collection, lexical, embedders);
         if (hits is null)
+        {
             return 1;
+        }
 
         var rows = Rows(root, hits);
         if (json)
@@ -805,12 +888,18 @@ internal static class DocIndex
                     + (hit.Legs is null ? "" : $"   [{RankFusion.Describe(hit.Legs)}]")
             );
             if (row.Heading.Length > 0)
+            {
                 Console.WriteLine($"       {Truncate(row.Heading, 160)}");
+            }
+
             Console.WriteLine(
                 $"       {row.File}:{row.LineFrom}   (lines {row.LineFrom}-{row.LineTo})"
             );
             if (row.SourceUrl.Length > 0)
+            {
                 Console.WriteLine($"       {row.SourceUrl}");
+            }
+
             Console.WriteLine($"       {Truncate(row.Text, 160)}");
         }
 
@@ -836,7 +925,9 @@ internal static class DocIndex
             command.Parameters["$id"].Value = hit.Id;
             using var reader = command.ExecuteReader();
             if (!reader.Read())
+            {
                 continue;
+            }
 
             string S(int i)
             {
@@ -914,7 +1005,10 @@ internal static class DocIndex
                     Path.Combine(reader.GetString(1), reader.GetString(2))
                 );
                 if (!Paths.Comparer.Equals(candidate, full))
+                {
                     continue;
+                }
+
                 (fileId, relative, title, url, captured, file) = (
                     reader.GetInt64(0),
                     reader.GetString(2),
@@ -944,7 +1038,9 @@ internal static class DocIndex
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
+            {
                 passages.Add((reader.GetInt32(0), reader.GetInt32(1), reader.GetString(2)));
+            }
         }
 
         var at = passages.FindIndex(p => p.From <= line && line <= p.To);
@@ -958,7 +1054,10 @@ internal static class DocIndex
         var from = Math.Max(0, at - context);
         var to = Math.Min(passages.Count - 1, at + context);
         if (!json)
+        {
             Console.WriteLine($"{title}   captured {captured}   {url}");
+        }
+
         for (var i = from; i <= to; i++)
         {
             var (a, b, heading) = passages[i];

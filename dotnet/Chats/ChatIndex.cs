@@ -38,9 +38,12 @@ internal static class ChatIndex
     {
         var path = StatePath(root, spec);
         if (!File.Exists(path))
+        {
             return new ChatState();
+        }
+
         return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.ChatState)
-            ?? new ChatState();
+               ?? new ChatState();
     }
 
     public static int Build(
@@ -54,9 +57,15 @@ internal static class ChatIndex
     {
         var roots = new List<string>();
         if (sources.HasFlag(TranscriptSources.Claude))
+        {
             roots.Add(Paths.ClaudeProjects);
+        }
+
         if (sources.HasFlag(TranscriptSources.Codex))
+        {
             roots.Add(Paths.CodexSessions);
+        }
+
         if (!roots.Any(Directory.Exists))
         {
             Console.Error.WriteLine($"transcripts not found: {string.Join(", ", roots)}");
@@ -98,9 +107,14 @@ internal static class ChatIndex
         {
             state.Files.Clear();
             if (File.Exists(VecPath(root, spec)))
+            {
                 File.Delete(VecPath(root, spec));
+            }
+
             if (File.Exists(MetaPath(root, spec)))
+            {
                 File.Delete(MetaPath(root, spec));
+            }
         }
 
         var total = Stopwatch.StartNew();
@@ -115,7 +129,10 @@ internal static class ChatIndex
         foreach (var record in state.Files)
         {
             if (!known.TryGetValue(record.Path, out var list))
+            {
                 known[record.Path] = list = [];
+            }
+
             list.Add(record);
         }
 
@@ -162,8 +179,12 @@ internal static class ChatIndex
         }
 
         foreach (var relative in known.Keys)
+        {
             if (!present.Contains(relative))
+            {
                 dropped.Add(relative);
+            }
+        }
 
         if (dropped.Count > 0)
         {
@@ -256,7 +277,9 @@ internal static class ChatIndex
         {
             var tokens = new int[items.Count][];
             for (var i = 0; i < items.Count; i++)
+            {
                 tokens[i] = items[i].Tokens;
+            }
 
             var vectors = new float[(long)items.Count * spec.Dim];
             var embed = Stopwatch.StartNew();
@@ -269,7 +292,10 @@ internal static class ChatIndex
                 (done, chars) =>
                 {
                     if (embed.Elapsed - reportedAt < TimeSpan.FromSeconds(10) && done < items.Count)
+                    {
                         return;
+                    }
+
                     var rate =
                         (chars - reportedCharacters)
                         / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
@@ -396,7 +422,9 @@ internal static class ChatIndex
         var vec = VecPath(root, spec);
         var meta = MetaPath(root, spec);
         if (!File.Exists(vec))
+        {
             return;
+        }
 
         var keep = survivors.Where(f => f.ItemsCount > 0).ToList();
 
@@ -429,7 +457,10 @@ internal static class ChatIndex
                 {
                     var n = source.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
                     if (n <= 0)
+                    {
                         break;
+                    }
+
                     target.Write(buffer, 0, n);
                     remaining -= n;
                 }
@@ -469,9 +500,14 @@ internal static class ChatIndex
             while ((line = reader.ReadLine()) is not null)
             {
                 while (range < ranges.Count && index >= ranges[range].To)
+                {
                     range++;
+                }
+
                 if (range >= ranges.Count)
+                {
                     break;
+                }
 
                 if (index >= ranges[range].From)
                 {
@@ -485,14 +521,18 @@ internal static class ChatIndex
             }
 
             if (written != expected)
+            {
                 Console.Error.WriteLine(
                     $"warning: metadata had {written} of {expected} expected lines"
                 );
+            }
         }
 
         File.Move(vecTmp, vec, true);
         if (File.Exists(metaTmp))
+        {
             File.Move(metaTmp, meta, true);
+        }
 
         long position = 0;
         foreach (var record in survivors)
@@ -569,7 +609,9 @@ internal static class ChatIndex
         foreach (var (score, index) in hits)
         {
             if (!meta.TryGetValue(index, out var line))
+            {
                 continue;
+            }
 
             using var document = JsonDocument.Parse(line);
             var element = document.RootElement;
@@ -641,7 +683,9 @@ internal static class ChatIndex
     {
         var hits = Hits(root, specs, query, k, embedders, lexical);
         if (hits is null)
+        {
             return 1;
+        }
 
         if (json)
         {
@@ -688,9 +732,11 @@ internal static class ChatIndex
     {
         var text = lexical ? ChatTextIndex.Search(root, query, 3 * k) : [];
         if (specs.Length == 1 && text.Count == 0)
+        {
             return Rows(root, specs[0], query, k, embedders)
                 ?.Select(r => (r, r.Score, (List<RankFusion.Leg>?)null))
                 .ToList();
+        }
 
         var fused = new RankFusion<(string Path, long Line, int Chunk), Row>();
         var legs = 0;
@@ -699,7 +745,10 @@ internal static class ChatIndex
         {
             var rows = Rows(root, spec, query, 3 * k, embedders);
             if (rows is null)
+            {
                 continue;
+            }
+
             legs++;
 
             for (var rank = 1; rank <= rows.Count; rank++)
@@ -711,7 +760,9 @@ internal static class ChatIndex
         }
 
         if (legs == 0)
+        {
             return null;
+        }
 
         for (var rank = 1; rank <= text.Count; rank++)
         {
@@ -762,7 +813,10 @@ internal static class ChatIndex
     {
         s = s.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ').Trim();
         while (s.Contains("  ", StringComparison.Ordinal))
+        {
             s = s.Replace("  ", " ", StringComparison.Ordinal);
+        }
+
         return s.Length <= max ? s : s[..max] + "...";
     }
 
@@ -770,7 +824,9 @@ internal static class ChatIndex
     {
         var found = new Dictionary<int, string>();
         if (!File.Exists(path) || wanted.Count == 0)
+        {
             return found;
+        }
 
         using var stream = new FileStream(
             path,
@@ -787,10 +843,15 @@ internal static class ChatIndex
         while ((line = reader.ReadLine()) is not null)
         {
             if (wanted.Contains(index))
+            {
                 found[index] = line;
+            }
+
             index++;
             if (found.Count == wanted.Count)
+            {
                 break;
+            }
         }
 
         return found;
@@ -827,12 +888,18 @@ internal static class ChatIndex
                 _indices[_count] = index;
                 _count++;
                 if (_count == _scores.Length)
+                {
                     Heapify();
+                }
+
                 return;
             }
 
             if (score <= _scores[0])
+            {
                 return;
+            }
+
             _scores[0] = score;
             _indices[0] = index;
             SiftDown(0);
@@ -841,7 +908,9 @@ internal static class ChatIndex
         private void Heapify()
         {
             for (var i = _count / 2 - 1; i >= 0; i--)
+            {
                 SiftDown(i);
+            }
         }
 
         private void SiftDown(int i)
@@ -853,11 +922,19 @@ internal static class ChatIndex
                 var right = left + 1;
 
                 if (left < _count && _scores[left] < _scores[smallest])
+                {
                     smallest = left;
+                }
+
                 if (right < _count && _scores[right] < _scores[smallest])
+                {
                     smallest = right;
+                }
+
                 if (smallest == i)
+                {
                     return;
+                }
 
                 (_scores[i], _scores[smallest]) = (_scores[smallest], _scores[i]);
                 (_indices[i], _indices[smallest]) = (_indices[smallest], _indices[i]);
@@ -869,7 +946,10 @@ internal static class ChatIndex
         {
             var hits = new List<(float, int)>(_count);
             for (var i = 0; i < _count; i++)
+            {
                 hits.Add((_scores[i], _indices[i]));
+            }
+
             hits.Sort((a, b) => b.Item1.CompareTo(a.Item1));
             return hits;
         }

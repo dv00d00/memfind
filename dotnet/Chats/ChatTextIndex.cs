@@ -22,11 +22,19 @@ internal static class ChatTextIndex
     {
         var roots = new List<string>();
         if (sources.HasFlag(TranscriptSources.Claude))
+        {
             roots.Add(Paths.ClaudeProjects);
+        }
+
         if (sources.HasFlag(TranscriptSources.Codex))
+        {
             roots.Add(Paths.CodexSessions);
+        }
+
         if (!roots.Any(Directory.Exists))
+        {
             return 0;
+        }
 
         var sw = Stopwatch.StartNew();
         using var c = SearchDatabase.Open(root, true);
@@ -59,11 +67,13 @@ internal static class ChatTextIndex
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
+            {
                 known[reader.GetString(0)] = (
                     reader.GetInt64(1),
                     reader.GetInt64(2),
                     reader.GetString(3)
                 );
+            }
         }
 
         var files = roots
@@ -91,7 +101,10 @@ internal static class ChatTextIndex
             if (known.TryGetValue(full, out var old))
             {
                 if (old.Length == info.Length && old.LastWrite == lastWrite)
+                {
                     continue;
+                }
+
                 if (info.Length > old.Length && !Transcript.IsCompressed(path))
                 {
                     work.Add((full, old.Length, old.Lines, info.Length, lastWrite, false));
@@ -107,7 +120,10 @@ internal static class ChatTextIndex
         {
             using var tx = c.BeginTransaction();
             foreach (var path in removed)
+            {
                 Drop(c, path);
+            }
+
             tx.Commit();
         }
 
@@ -169,7 +185,10 @@ internal static class ChatTextIndex
                 var w = part[i];
                 var result = results[i];
                 if (w.Replace)
+                {
                     Drop(c, w.Path);
+                }
+
                 foreach (var item in result.Items)
                 {
                     insert.Parameters["$f"].Value = item.File;
@@ -199,9 +218,11 @@ internal static class ChatTextIndex
 
             tx.Commit();
             if (work.Count > slice)
+            {
                 Console.Error.WriteLine(
                     $"  chats full text: {Math.Min(from + slice, work.Count)} / {work.Count} files, {items} items"
                 );
+            }
         }
 
         Db.Exec(c, "PRAGMA wal_checkpoint(TRUNCATE)");
@@ -243,10 +264,16 @@ internal static class ChatTextIndex
     {
         var list = new List<ChatIndex.Row>();
         if (SearchDatabase.Match(query) is not { } match || !SearchDatabase.Exists(root))
+        {
             return list;
+        }
+
         using var c = SearchDatabase.Open(root, false, ReaderBusyMs);
         if (!SearchDatabase.Ready(c))
+        {
             return list;
+        }
+
         using var command = Db.Command(
             c,
             """
@@ -259,6 +286,7 @@ internal static class ChatTextIndex
         );
         using var reader = command.ExecuteReader();
         while (reader.Read())
+        {
             list.Add(
                 ChatIndex.MakeRow(
                     reader.GetString(0),
@@ -274,6 +302,8 @@ internal static class ChatTextIndex
                     reader.GetString(9)
                 )
             );
+        }
+
         return list;
     }
 }

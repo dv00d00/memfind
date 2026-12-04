@@ -33,7 +33,10 @@ internal static class Db
         var command = c.CreateCommand();
         command.CommandText = sql;
         foreach (var (name, value) in args)
+        {
             command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        }
+
         return command;
     }
 }

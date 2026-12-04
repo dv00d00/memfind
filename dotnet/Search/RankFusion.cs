@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 
 namespace MemFind.Search;
 
@@ -37,8 +38,26 @@ internal sealed class RankFusion<TKey, TItem>
             out var exists
         );
         if (!exists)
+        {
             entry = (item, 0f, []);
+        }
+
         entry.Legs.Add(new RankFusion.Leg(model, score, rank));
         entry.Score += weight / (RankFusion.RrfK + rank);
+    }
+}
+
+/// <summary>One leg of a fused hit; scores in every hit record are rounded to 4 decimals.</summary>
+internal sealed record HitLeg(
+    [property: JsonPropertyName("model")] string Model,
+    [property: JsonPropertyName("score")] double Score,
+    [property: JsonPropertyName("rank")] int Rank
+)
+{
+    public static List<HitLeg>? From(List<RankFusion.Leg>? legs)
+    {
+        return legs
+            ?.Select(leg => new HitLeg(leg.Model, Math.Round(leg.Score, 4), leg.Rank))
+            .ToList();
     }
 }

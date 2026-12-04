@@ -88,9 +88,13 @@ internal static partial class ContextHook
             try
             {
                 if (OperatingSystem.IsWindows())
+                {
                     TerminateProcess(GetCurrentProcess(), 0);
+                }
                 else
+                {
                     _exit(0);
+                }
             }
             catch (Exception)
             {
@@ -171,14 +175,18 @@ internal static partial class ContextHook
             || HarnessMade(prompt)
             || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3
         )
+        {
             return null;
+        }
 
         var cache = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "memfind"
         );
         if (!Prepared(cache, store, specs))
+        {
             return null;
+        }
 
         Embedder.AllowDownloads = false;
         // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
@@ -190,11 +198,19 @@ internal static partial class ContextHook
         try
         {
             foreach (var spec in specs)
+            {
                 if (Served(spec, query, hostGpu) is { } vector)
+                {
                     Embedder.QueryVectors[spec] = vector;
+                }
+            }
+
             // Prepared guarantees an index per model, so every load can start now and overlap.
             foreach (var spec in specs)
+            {
                 Embedder.Preload(embedders, spec);
+            }
+
             // With --fts the BM25 leg only reorders: a hit still needs a model cosine above its floor.
             var memories = Index.Hits(store, specs, query, Candidates, embedders, lexical) ?? [];
             var chats = ChatIndex.Hits(store, specs, query, Candidates, embedders, lexical) ?? [];
@@ -206,6 +222,7 @@ internal static partial class ContextHook
             try
             {
                 if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
+                {
                     File.AppendAllText(
                         log,
                         string.Create(
@@ -213,6 +230,7 @@ internal static partial class ContextHook
                             $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(Embedder.QueryVectors.ContainsKey(s) ? "host" : Started.GetValueOrDefault(s) ?? "local")}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
                         )
                     );
+                }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
@@ -233,7 +251,10 @@ internal static partial class ContextHook
         );
         var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Embedder.QueryThreads);
         if (gpu)
+        {
             key.Append("|cuda");
+        }
+
         foreach (
             var file in spec
                 .Files.Select(f => Path.Combine(dir, f.File))
@@ -332,7 +353,9 @@ internal static partial class ContextHook
         try
         {
             if (!single.WaitOne(0))
+            {
                 return 0;
+            }
         }
         catch (AbandonedMutexException) { }
 
@@ -340,10 +363,12 @@ internal static partial class ContextHook
         var embedder = Embedder.Load(spec, gpu, true);
         var last = Environment.TickCount64;
         for (var i = 0; i < PipeInstances; i++)
+        {
             new Thread(() =>
             {
                 var length = new byte[4];
                 while (true)
+                {
                     try
                     {
                         using var pipe = new NamedPipeServerStream(
@@ -371,12 +396,18 @@ internal static partial class ContextHook
                     {
                         // A hook killed at its deadline drops the connection; keep serving.
                     }
+                }
             })
             {
                 IsBackground = true,
             }.Start();
+        }
+
         while (Environment.TickCount64 - Interlocked.Read(ref last) < idleMinutes * 60_000L)
+        {
             Thread.Sleep(10_000);
+        }
+
         return 0;
     }
 
@@ -397,13 +428,18 @@ internal static partial class ContextHook
     internal static double? Similarity(float score, List<RankFusion.Leg>? legs, ModelSpec[] specs)
     {
         if (legs is null)
+        {
             return specs.Length == 1 && score >= specs[0].Floor ? score : null;
+        }
+
         double? best = null;
         foreach (var leg in legs)
         {
             var spec = specs.FirstOrDefault(m => m.Key == leg.Model);
             if (spec is not null && leg.Score >= spec.Floor && (best is null || leg.Score > best))
+            {
                 best = leg.Score;
+            }
         }
 
         return best;
@@ -442,9 +478,15 @@ internal static partial class ContextHook
         foreach (var (item, similarity) in Gated(memories, null, specs, recency, clock))
         {
             if (count == k)
+            {
                 break;
+            }
+
             if (!bodies.Add(Collapse(item.Description.Length > 0 ? item.Description : item.Title)))
+            {
                 continue;
+            }
+
             // Codex memory passages are chunks of a longer file: anchor and shorten them like chat text.
             lines.Add(
                 item.Line > 0
@@ -466,7 +508,10 @@ internal static partial class ContextHook
         )
         {
             if (count == k)
+            {
                 break;
+            }
+
             if (
                 (session.Length > 0 && row.Session == session)
                 || (
@@ -478,7 +523,10 @@ internal static partial class ContextHook
                 )
                 || !bodies.Add(Collapse(row.Text))
             )
+            {
                 continue;
+            }
+
             var date =
                 Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
             lines.Add(
@@ -495,7 +543,10 @@ internal static partial class ContextHook
         foreach (var line in lines)
         {
             if (context.Length + 1 + line.Length > MaxContext)
+            {
                 continue;
+            }
+
             context.Append('\n').Append(line);
             kept++;
         }

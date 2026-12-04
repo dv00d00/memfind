@@ -178,6 +178,7 @@ internal static class SearchDatabase
             var parts = new List<string>();
             var part = new StringBuilder();
             foreach (var ch in word)
+            {
                 if (char.IsLetterOrDigit(ch))
                 {
                     part.Append(char.ToLowerInvariant(ch));
@@ -187,19 +188,33 @@ internal static class SearchDatabase
                     parts.Add(part.ToString());
                     part.Clear();
                 }
+            }
 
             if (part.Length > 0)
+            {
                 parts.Add(part.ToString());
+            }
 
             if (parts.Count == 0)
+            {
                 continue;
+            }
+
             if (parts.Count == 1 && Stopwords.Contains(parts[0]))
+            {
                 continue;
+            }
+
             var term = "\"" + string.Join(' ', parts) + "\"";
             if (seen.Add(term))
+            {
                 terms.Add(term);
+            }
+
             if (terms.Count == maxTerms)
+            {
                 break;
+            }
         }
 
         return terms.Count == 0 ? null : string.Join(" OR ", terms);
