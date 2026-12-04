@@ -65,6 +65,7 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --memories` | Search memories only |
 | `memfind show <file>:<line> [-c N]` | Print that transcript message in full, with neighbours |
 | `memfind stats` | What is indexed |
+| `memfind backfill-hits [database]` | Replay recorded hook displays and successful reads from Claude and Codex into a local SQLite database |
 | `memfind collection add <name> <folder>` | Register a folder of Markdown (`*.md`, recursive) as a document collection |
 | `memfind collection remove <name>` / `list` | Drop a collection and its index / list them |
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
@@ -97,7 +98,7 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 | `--no-fts` | queries | Leave the full-text (BM25) leg out of the fusion: vectors only, as before |
 | `--fts-weight <w>` | queries | RRF weight of the BM25 leg (default 0.25) |
 | `--no-agents` | `index` | Skip subagent transcripts and sidechain messages (indexed by default; `--include-agents` is accepted and does nothing) |
-| `--sources <list>` | `index` | `claude`, `codex` or `claude,codex` (default both). Codex means its rollouts and its memories. Changing it rebuilds the chat index and rewrites the memory index; on other commands it is validated and ignored. E.g. `memfind index --sources claude`: Codex can import Claude chats, which indexes them twice |
+| `--sources <list>` | `index`, `backfill-hits` | `claude`, `codex` or `claude,codex` (default both). For indexing, Codex includes its rollouts and memories; changing sources rebuilds the chat index and rewrites the memory index. For hit backfill, sources select which transcripts to replay. |
 | `--model <name>` | `index`, queries, `stats` | `gemma` (default), `gemma2`, or a comma list such as `gemma,gemma2` |
 | `--gpu` | `index` | Try the CUDA execution provider, fall back to CPU |
 | `--threads N` | all | Intra-op and parse threads (default: half the cores; a search uses 4 intra-op) |
@@ -309,6 +310,28 @@ card ran out of device memory with gemma2 and fell to 16.5 passages/s; at 16 it 
 Measured here (RTX 5060, cuDNN 9.26, 256-token chunks, batch 64): gemma int8 13.2 items/s on CPU
 vs 182.5 on CUDA. The gemma memory index takes 29.9 s on CPU and 4.7 s on
 GPU. Queries are ~40 ms, so search has no `--gpu`.
+
+## Historical hit data
+
+`backfill-hits --store <memory directory>` reads the original transcripts, including subagents and archived Codex rollouts.
+The default destination is `<store>/.memfind/hits.db`. An optional database path allows a separate trial.
+Use `--sources claude` or `--sources codex` to import one provider. Replaying the same observations is idempotent.
+
+Each `events` row identifies the provider, session, turn (when available), UTC time in .NET ticks, and action.
+For `shown`, the ordered `hits` contain the paths and scores printed by the hook at the time. For `opened`,
+the hit identifies a confirmed tool read. Both use the same `sources` table. Historical note types and
+unrecorded scores remain NULL. The database stores source references and event metadata without chat text.
+
+```sql
+SELECT e.provider, e.action, count(DISTINCT e.id) AS events, count(*) AS hits
+FROM events e JOIN hits h ON h.event_id = e.id
+GROUP BY e.provider, e.action;
+```
+
+An open is evidence that the tool retrieved content. Shell commands must identify an individual source and
+have a successful result. Compound commands with ambiguous output are skipped. To measure opens following
+a display, match provider, session, known turn, source, and time order. For a particular chat passage,
+also match the line anchor. A turn with no recorded display has unknown exposure.
 
 ## Prompt context hook (Claude Code and Codex)
 

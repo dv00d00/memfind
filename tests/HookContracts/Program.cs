@@ -204,6 +204,8 @@ try
     Check(LockProbe(root) == "acquired", "disposing releases writer lock");
     MetadataContracts(root);
     TranscriptContracts();
+    HitStorageContracts(root);
+    HistoryContracts(root);
 
     // Store descriptions print whole, so long ones are what the character budget has to drop.
     var wide = Enumerable.Range(0, 3).Select(i => Memory($"w{i}.md", i + new string('x', 1400), .9f)).ToArray();
@@ -421,6 +423,93 @@ static void MetadataContracts(string root)
         Paths.CodexMemories = original;
         Embedder.AllowDownloads = downloads;
     }
+}
+
+static void HitStorageContracts(string root)
+{
+    var store = Path.Combine(root, "hit-storage");
+    var key = Guid.NewGuid();
+    var at = DateTimeOffset.Parse("2026-12-04T11:43:21.1234567+01:00");
+    var hits = new List<SearchHit> {
+        new("memory", "note.md", 0, null, "project", 0.5123456789),
+        new("codex", "turns.jsonl", 42, 3, null, 0.6),
+    };
+    using (var log = new HitLog(Path.Combine(store, ".memfind", "hits.db")))
+    using (var transaction = log.BeginBatch())
+    {
+        log.Insert(key, at, "shown", "codex", "session", "turn", hits);
+        log.Insert(key, at, "shown", "codex", "session", "turn", hits);
+        log.Insert(Guid.NewGuid(), at, "shown", "codex", "session", "another turn", hits);
+        transaction.Commit();
+    }
+
+    using var db = new Microsoft.Data.Sqlite.SqliteConnection(
+        new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder {
+            DataSource = Path.Combine(store, ".memfind", "hits.db"),
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false,
+        }.ToString());
+    db.Open();
+    Check((long)Db.Scalar(db, "SELECT count(*) FROM events")! == 2, "replaying an event is idempotent");
+    Check((long)Db.Scalar(db, "SELECT count(*) FROM sources")! == 2, "events share source paths");
+    Check((long)Db.Scalar(db, "SELECT count(*) FROM hits")! == 4, "separate searches retain every hit");
+    Check((long)Db.Scalar(db, """
+        SELECT count(*) FROM hits h JOIN events e ON e.id = h.event_id JOIN sources s ON s.id = h.source_id
+        WHERE e.event_key = $key AND e.at_utc_ticks = $at AND e.session = 'session' AND e.action = 'shown' AND e.provider = 'codex' AND e.turn = 'turn'
+          AND ((h.position = 1 AND s.source = 'memory' AND s.file = 'note.md' AND h.line = 0
+                AND h.chunk IS NULL AND h.note_type = 'project' AND h.display_score = 0.5123456789)
+            OR (h.position = 2 AND s.source = 'codex' AND s.file = 'turns.jsonl' AND h.line = 42
+                AND h.chunk = 3 AND h.note_type IS NULL AND h.display_score = 0.6))
+        """, ("$key", key.ToByteArray(bigEndian: true)), ("$at", at.UtcTicks))! == 2,
+        "both observations round-trip with original order, time, score and nullable fields");
+}
+
+static void HistoryContracts(string root)
+{
+    string store = Path.Combine(root, "synthetic-notes"), file = Path.Combine(store, "test note.md");
+    var seen = new List<(string Session, string? Turn, string Action, SearchHit Hit)>();
+    var input = new HistoryInput(store, (s, t, _, _, action, hits) =>
+        seen.AddRange(hits.Select(h => (s, t, action, h))));
+    var block = ContextHook.Header + "\n  0.62  memory  test note.md  Test - A fixture";
+    var at = "2026-12-01T00:00:00Z";
+    var c = new ClaudeUsageHistory("session.jsonl", input);
+    c.Read(Element(new { type = "user", sessionId = "claude-s", uuid = "user", promptId = "turn-c",
+        timestamp = at, message = new { content = "find a note" } }), 1);
+    c.Read(Element(new { type = "attachment", sessionId = "claude-s", uuid = "hook", parentUuid = "user",
+        timestamp = at, attachment = new { type = "hook_additional_context", hookEvent = "UserPromptSubmit", content = new[] { block } } }), 2);
+    foreach (var error in new[] { true, false })
+    {
+        var id = "tool-" + error;
+        c.Read(Element(new { type = "assistant", sessionId = "claude-s", uuid = "call-" + id, parentUuid = "hook", timestamp = at,
+            message = new { content = new[] { new { type = "tool_use", id, name = "Read", input = new { file_path = file } } } } }), 3);
+        c.Read(Element(new { type = "user", sessionId = "claude-s", parentUuid = "call-" + id, timestamp = at,
+            message = new { content = new[] { new { type = "tool_result", tool_use_id = id, is_error = error, content = "fixture" } } } }), 4);
+    }
+    var x = new CodexUsageHistory("rollout.jsonl", input);
+    x.Read(Element(new { type = "session_meta", timestamp = at, payload = new { id = "codex-s", cwd = store } }), 1);
+    x.Read(Element(new { type = "turn_context", timestamp = at, payload = new { turn_id = "turn-x", cwd = store } }), 2);
+    x.Read(Element(new { type = "response_item", timestamp = at, payload = new { type = "message", role = "developer",
+        internal_chat_message_metadata_passthrough = new { content_item_kinds = new[] { "hooks.additional_context" }, turn_id = "turn-x" },
+        content = new[] { new { type = "input_text", text = block } } } }), 3);
+    foreach (var exit in new[] { 0, 1 })
+        x.Read(Element(new { type = "event_msg", timestamp = at, payload = new { type = "item_completed", thread_id = "codex-s",
+            turn_id = "turn-x", item = new { type = "CommandExecution", id = "read-" + exit, status = "completed",
+                command = new[] { "pwsh", "-Command", $"Get-Content -LiteralPath '{file}'" }, cwd = store,
+                exit_code = exit, aggregated_output = "fixture" } } }), 4 + exit);
+    Check(seen.Count == 4 && seen.All(e => e.Hit.File == "test note.md"), "both providers reconstruct the same memory identity");
+    foreach (var (session, turn) in new[] { ("claude-s", "turn-c"), ("codex-s", "turn-x") })
+        Check(seen.Where(e => e.Session == session && e.Turn == turn).Select(e => e.Action).SequenceEqual(["shown", "opened"]),
+            "exposure and successful read share one turn; failures are excluded");
+    foreach (var interrupted in new[] { true, false })
+    {
+        var id = "ps-" + interrupted;
+        c.Read(Element(new { type = "assistant", sessionId = "claude-s", parentUuid = "user", timestamp = at,
+            message = new { content = new[] { new { type = "tool_use", id, name = "PowerShell",
+                input = new { command = $"Get-Content -LiteralPath '{file}'" } } } } }), 7);
+        c.Read(Element(new { type = "user", sessionId = "claude-s", timestamp = at,
+            toolUseResult = new { stdout = "fixture", stderr = "", interrupted },
+            message = new { content = new[] { new { type = "tool_result", tool_use_id = id, content = "fixture" } } } }), 8);
+    }
+    Check(seen.Count == 5 && seen[^1].Action == "opened", "Claude PowerShell counts only completed reads");
 }
 
 static void TranscriptContracts()

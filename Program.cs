@@ -261,6 +261,17 @@ if (words.Count == 0)
 
 using var stdout = new BufferedStream(Console.OpenStandardOutput());
 
+if (words[0] == "backfill-hits")
+{
+    if (words.Count > 2)
+    {
+        Console.Error.WriteLine("backfill-hits takes an optional destination SQLite file");
+        return 2;
+    }
+    var database = words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
+    return HistoryBackfill.Run(store, database, sources, includeAgents);
+}
+
 if (words.Count == 1 && words[0] == "context-hook")
 {
     // The hook's own default is three hits per source, not the CLI's five.
@@ -540,6 +551,7 @@ static void Usage()
           memfind <query words...> --docs      search every document collection
           memfind <query words...> --collection <name>   search one collection
           memfind stats                        what is indexed
+          memfind backfill-hits [database]      import recorded hook displays and successful reads
           memfind context-hook [options]       Claude Code / Codex prompt hook (stdin/stdout JSON);
                                                --model defaults to gemma, -k to 3 per source
           memfind serve [--idle-minutes N]     keep gemma's query session loaded for context-hook;
