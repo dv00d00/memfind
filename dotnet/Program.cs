@@ -1,5 +1,13 @@
 using System.Globalization;
 using MemFind;
+using MemFind.Chats;
+using MemFind.Documents;
+using MemFind.Memories;
+using MemFind.PromptHook;
+using MemFind.Search;
+using MemFind.Usage;
+using ContextHook = MemFind.PromptHook.ContextHook;
+using Index = MemFind.Memories.Index;
 
 var store = Store.DefaultRoot;
 var k = 5;
@@ -24,7 +32,6 @@ var lexical = true;
 var hookFts = false;
 
 for (var i = 0; i < args.Length; i++)
-{
     switch (args[i])
     {
         case "--help" or "-h" or "/?":
@@ -37,6 +44,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--store needs a path");
                 return 2;
             }
+
             store = Paths.Expand(args[++i]);
             break;
 
@@ -47,19 +55,14 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine($"{flag} needs a path");
                 return 2;
             }
+
             var path = Paths.Expand(args[++i]);
             if (flag == "--claude-projects")
-            {
                 Paths.ClaudeProjects = path;
-            }
             else if (flag == "--codex-sessions")
-            {
                 Paths.CodexSessions = path;
-            }
             else
-            {
                 Paths.CodexMemories = path;
-            }
             break;
 
         case "-k":
@@ -68,6 +71,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("-k needs a positive integer");
                 return 2;
             }
+
             break;
 
         case "--chats-only":
@@ -92,22 +96,27 @@ for (var i = 0; i < args.Length; i++)
         case "--sources":
             sources = 0;
             foreach (var source in i + 1 < args.Length ? args[++i].Split(',') : Array.Empty<string>())
-            {
                 if (source.Trim().Equals("claude", StringComparison.OrdinalIgnoreCase))
+                {
                     sources |= TranscriptSources.Claude;
+                }
                 else if (source.Trim().Equals("codex", StringComparison.OrdinalIgnoreCase))
+                {
                     sources |= TranscriptSources.Codex;
+                }
                 else
                 {
-                    Console.Error.WriteLine($"--sources needs a comma-separated list of claude, codex (got '{source}')");
+                    Console.Error.WriteLine(
+                        $"--sources needs a comma-separated list of claude, codex (got '{source}')");
                     return 2;
                 }
-            }
+
             if (sources == 0)
             {
                 Console.Error.WriteLine("--sources needs a comma-separated list of claude, codex");
                 return 2;
             }
+
             break;
 
         case "--gpu":
@@ -124,6 +133,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine($"--model needs one of {ModelSpec.Keys}, or a comma list");
                 return 2;
             }
+
             model = args[++i];
             break;
 
@@ -135,6 +145,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--recency-boost needs a non-negative number");
                 return 2;
             }
+
             recency = recency with { Boost = boost };
             break;
 
@@ -146,6 +157,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--recency-half-life needs a positive number of days");
                 return 2;
             }
+
             recency = recency with { HalfLifeDays = halfLife };
             break;
 
@@ -155,6 +167,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--budget-ms needs a positive integer");
                 return 2;
             }
+
             break;
 
         case "--idle-minutes":
@@ -163,6 +176,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--idle-minutes needs a positive integer");
                 return 2;
             }
+
             break;
 
         case "--threads":
@@ -171,6 +185,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--threads needs a positive integer");
                 return 2;
             }
+
             Embedder.Threads = threads;
             break;
 
@@ -180,6 +195,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("-c needs a non-negative integer");
                 return 2;
             }
+
             break;
 
         case "--json":
@@ -203,6 +219,7 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--collection needs a name");
                 return 2;
             }
+
             collection = args[++i];
             docs = true;
             break;
@@ -223,14 +240,14 @@ for (var i = 0; i < args.Length; i++)
                 Console.Error.WriteLine("--fts-weight needs a non-negative number");
                 return 2;
             }
-            MemFind.Index.LexicalWeight = weight;
+
+            RankFusion.LexicalWeight = weight;
             break;
 
         default:
             words.Add(args[i]);
             break;
     }
-}
 
 ModelSpec[] specs;
 if (model is null)
@@ -242,7 +259,7 @@ else if (ModelSpec.ByKey(model) is { } picked)
     specs = [picked];
 }
 else if (model.Contains(',') && model.Split(',').Select(ModelSpec.ByKey).ToArray() is var listed
-         && listed.All(m => m is not null) && listed.Distinct().Count() == listed.Length)
+                             && listed.All(m => m is not null) && listed.Distinct().Count() == listed.Length)
 {
     // A comma list fuses those models, e.g. --model gemma,gemma2.
     specs = listed!;
@@ -268,16 +285,15 @@ if (words[0] == "backfill-hits")
         Console.Error.WriteLine("backfill-hits takes an optional destination SQLite file");
         return 2;
     }
+
     var database = words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
     return HistoryBackfill.Run(store, database, sources, includeAgents);
 }
 
 if (words.Count == 1 && words[0] == "context-hook")
-{
     // The hook's own default is three hits per source, not the CLI's five.
     return ContextHook.Run(store, specs, recency,
         args.Contains("-k") ? k : 3, budgetMs, stdout, hookFts, gpu);
-}
 
 if (words.Count == 1 && words[0] == "serve")
 {
@@ -286,6 +302,7 @@ if (words.Count == 1 && words[0] == "serve")
         Console.Error.WriteLine("serve hosts one model: --model gemma or --model gemma2");
         return 2;
     }
+
     return ContextHook.Serve(idleMinutes, specs[0], gpu);
 }
 
@@ -305,21 +322,23 @@ if (words.Count == 1 && words[0] == "index")
         foreach (var spec in specs)
         {
             if (!chatsOnly)
-                code = MemFind.Index.Build(store, spec, gpu, sources);
+                code = Index.Build(store, spec, gpu, sources);
             if (code == 0 && !memoryOnly)
                 code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
             if (code != 0)
                 break;
         }
+
         if (code == 0 && !chatsOnly)
-            code = TextIndex.SyncMemories(store, sources);
+            code = MemoryTextIndex.Sync(store, sources);
         if (code == 0 && !memoryOnly)
-            code = TextIndex.SyncChats(store, rebuild, includeAgents, sources);
+            code = ChatTextIndex.Sync(store, rebuild, includeAgents, sources);
     }
+
     // Registered collections get their passages and full text refreshed with everything else; their vectors
     // only under --docs/--collection, so a SessionStart `memfind index` never embeds documents on the CPU.
     if (code == 0 && !chatsOnly && !memoryOnly)
-        code = DocIndex.Build(store, collection, specs, gpu, rebuild, embed: docs);
+        code = DocIndex.Build(store, collection, specs, gpu, rebuild, docs);
     return code;
 }
 
@@ -336,7 +355,7 @@ if (words.Count > 0 && words[0] == "collection")
 }
 
 if (words.Count == 1 && words[0] == "stats")
-    return Stats(store, json, stdout);
+    return IndexStats.Run(store, json, stdout);
 
 if (words.Count > 0 && words[0] == "show")
 {
@@ -385,6 +404,7 @@ try
         Console.Error.WriteLine("--docs/--collection searches documents only; it excludes --chats and --memories");
         return 2;
     }
+
     if (docs)
         // Without --model, documents are searched with every model that has vectors for them.
         return DocIndex.Search(store, model is null ? DocIndex.Models(store, collection) : specs, query, k, collection,
@@ -392,9 +412,9 @@ try
     if (chatsOnly)
         return ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
     if (memoryOnly)
-        return MemFind.Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
+        return Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
 
-    var code = MemFind.Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
+    var code = Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
     if (!json)
         Console.WriteLine();
     var chatCode = ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
@@ -403,134 +423,6 @@ try
 finally
 {
     Embedder.DisposeAll(embedders);
-}
-
-static int Stats(string store, bool json, Stream stdout)
-{
-    var counts = ModelSpec.All.Select(spec => Count(store, spec)).ToList();
-    var main = counts[0];
-
-    if (json)
-    {
-        using var writer = new System.Text.Json.Utf8JsonWriter(stdout);
-        writer.WriteStartObject();
-        writer.WriteString("store"u8, store);
-        writer.WriteNumber("memories"u8, main.Memories);
-        writer.WriteNumber("memoryBytes"u8, ChatIndex.Size(main.IndexPath));
-        writer.WriteString("memoryModel"u8, main.MemoryModel);
-        writer.WriteNumber("chatItems"u8, main.ChatItems);
-        writer.WriteNumber("transcripts"u8, main.Transcripts);
-        writer.WriteString("chatModel"u8, main.State.Model);
-        writer.WriteBoolean("includeAgents"u8, main.State.IncludeAgents);
-        writer.WriteNumber("metaVersion"u8, main.State.MetaVersion);
-        writer.WriteNumber("vecBytes"u8, main.VecSize);
-        writer.WriteNumber("metaBytes"u8, ChatIndex.Size(ChatIndex.MetaPath(store, main.Spec)));
-        writer.WriteNumber("stateBytes"u8, ChatIndex.Size(ChatIndex.StatePath(store, main.Spec)));
-        writer.WriteNumber("threads"u8, Embedder.Threads);
-        writer.WriteNumber("batch"u8, Embedder.BatchSize);
-        writer.WriteNumber("cores"u8, Environment.ProcessorCount);
-        writer.WriteStartArray("models"u8);
-        foreach (var c in counts)
-        {
-            if (c.Spec != main.Spec && c.Memories == 0 && c.ChatItems == 0)
-                continue;
-            writer.WriteStartObject();
-            writer.WriteString("key"u8, c.Spec.Key);
-            writer.WriteNumber("memories"u8, c.Memories);
-            writer.WriteNumber("memoryBytes"u8, ChatIndex.Size(c.IndexPath));
-            writer.WriteString("memoryModel"u8, c.MemoryModel);
-            writer.WriteNumber("chatItems"u8, c.ChatItems);
-            writer.WriteNumber("transcripts"u8, c.Transcripts);
-            writer.WriteString("chatModel"u8, c.State.Model);
-            writer.WriteNumber("vecBytes"u8, c.VecSize);
-            writer.WriteEndObject();
-        }
-        writer.WriteEndArray();
-        writer.WriteNumber("dbBytes"u8, ChatIndex.Size(Db.PathFor(store)));
-        writer.WriteStartArray("collections"u8);
-        foreach (var c in DocIndex.Collections(store, null))
-            System.Text.Json.JsonSerializer.Serialize(writer, c, Ctx.Default.CollectionInfo);
-        writer.WriteEndArray();
-        writer.WriteEndObject();
-        writer.Flush();
-        stdout.WriteByte((byte)'\n');
-        return 0;
-    }
-
-    Console.WriteLine($"store          {store}");
-    Console.WriteLine(
-        $"memories       {main.Memories} items, {ChatIndex.Size(main.IndexPath) / 1024} KB, model {main.MemoryModel}"
-    );
-    Console.WriteLine(
-        $"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{main.State.MetaVersion}"
-    );
-    Console.WriteLine(
-        $"               agents {(main.State.IncludeAgents ? "included" : "skipped")}"
-    );
-    Console.WriteLine($"chats.vec      {main.VecSize / 1048576} MB");
-    Console.WriteLine(
-        $"chats.meta     {ChatIndex.Size(ChatIndex.MetaPath(store, main.Spec)) / 1048576} MB"
-    );
-    Console.WriteLine(
-        $"chats.state    {ChatIndex.Size(ChatIndex.StatePath(store, main.Spec)) / 1024} KB"
-    );
-
-    foreach (var c in counts)
-    {
-        if (c.Spec == main.Spec || (c.Memories == 0 && c.ChatItems == 0))
-            continue;
-        Console.WriteLine(
-            $"{("memories." + c.Spec.Key).PadRight(14)} {c.Memories} items, {ChatIndex.Size(c.IndexPath) / 1024} KB, model {c.MemoryModel}"
-        );
-        Console.WriteLine(
-            $"{("chats." + c.Spec.Key).PadRight(14)} {c.ChatItems} items from {c.Transcripts} transcripts, {c.VecSize / 1048576} MB vectors"
-        );
-    }
-
-    Console.WriteLine($"memfind.db     {ChatIndex.Size(Db.PathFor(store)) / 1048576} MB (full text; document passages and vectors)");
-    foreach (var c in DocIndex.Collections(store, null))
-        Console.WriteLine(
-            $"{("docs." + c.Name).PadRight(14)} {c.Files} files, {c.Passages} passages, models {(c.Models.Count == 0 ? "(none)" : string.Join(',', c.Models))}, {c.Root}"
-        );
-    Console.WriteLine(
-        $"threads        {Embedder.Threads} intra-op, {Embedder.Threads} parse, 1 session, batch {Embedder.BatchSize} ({Environment.ProcessorCount} cores)"
-    );
-    return 0;
-}
-
-static Counts Count(string store, ModelSpec spec)
-{
-    var indexPath = MemFind.Index.PathFor(store, spec);
-    var memories = 0;
-    var memoryModel = "(none)";
-
-    if (File.Exists(indexPath))
-    {
-        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(indexPath));
-        if (document.RootElement.TryGetProperty("items", out var items))
-            memories = items.GetArrayLength();
-        if (document.RootElement.TryGetProperty("model", out var model))
-            memoryModel = model.GetString() ?? "";
-    }
-
-    var state = ChatIndex.LoadState(store, spec);
-    var vecSize = ChatIndex.Size(ChatIndex.VecPath(store, spec));
-    var dim = state.Dim > 0 ? state.Dim : spec.Dim;
-    var tracked = state
-        .Files.Select(f => f.Path)
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .Count();
-
-    return new Counts(
-        spec,
-        indexPath,
-        memories,
-        memoryModel,
-        state,
-        vecSize,
-        vecSize / (dim * sizeof(float)),
-        tracked
-    );
 }
 
 static void Usage()
@@ -620,14 +512,3 @@ static void Usage()
         """
     );
 }
-
-internal sealed record Counts(
-    ModelSpec Spec,
-    string IndexPath,
-    int Memories,
-    string MemoryModel,
-    ChatState State,
-    long VecSize,
-    long ChatItems,
-    int Transcripts
-);

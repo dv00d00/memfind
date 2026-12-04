@@ -31,7 +31,7 @@ Publish the native executable with `dotnet publish dotnet/memfind.csproj -c Rele
 
 ## SQLite schema changes
 
-The CLI embeds the SQL files in `dotnet/Sql/`. `SqliteSchema` checks SQLite's `user_version` and applies the relevant scripts in one transaction. `hits.db` holds observed displays and opens, so upgrades preserve existing rows. `memfind.db` holds the search index, which the indexer can rebuild from its sources when its schema changes. Both upgrade paths refuse a newer schema version.
+The CLI embeds the schema scripts in `dotnet/Search/Sql/` and `dotnet/Usage/Sql/`. Each database checks SQLite's `user_version` and applies its scripts in one transaction. `hits.db` holds observed displays and opens, so upgrades preserve existing rows. `memfind.db` holds the search index, which the indexer can rebuild from its sources when its schema changes. Both upgrade paths refuse a newer schema version.
 
 ## Source paths
 
