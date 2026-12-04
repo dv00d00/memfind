@@ -31,7 +31,11 @@ internal static class ChatTextIndex
         var sw = Stopwatch.StartNew();
         using var c = SearchDatabase.Open(root, true);
         var setting = $"agents={includeAgents};sources={(int)sources}";
-        if (rebuild || (Db.Scalar(c, "SELECT value FROM settings WHERE key = 'chats'") as string ?? setting) != setting)
+        if (
+            rebuild
+            || (Db.Scalar(c, "SELECT value FROM settings WHERE key = 'chats'") as string ?? setting)
+                != setting
+        )
         {
             using var clear = c.BeginTransaction();
             Db.Exec(c, "DELETE FROM chat_fts");
@@ -40,22 +44,44 @@ internal static class ChatTextIndex
             clear.Commit();
         }
 
-        Db.Exec(c, "INSERT OR REPLACE INTO settings(key, value) VALUES('chats', $v)", ("$v", setting));
+        Db.Exec(
+            c,
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('chats', $v)",
+            ("$v", setting)
+        );
 
-        var known = new Dictionary<string, (long Length, long Lines, string LastWrite)>(Paths.Comparer);
-        using (var command = Db.Command(c, "SELECT path, length, lines, last_write FROM chat_files"))
+        var known = new Dictionary<string, (long Length, long Lines, string LastWrite)>(
+            Paths.Comparer
+        );
+        using (
+            var command = Db.Command(c, "SELECT path, length, lines, last_write FROM chat_files")
+        )
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
-                known[reader.GetString(0)] = (reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
+                known[reader.GetString(0)] = (
+                    reader.GetInt64(1),
+                    reader.GetInt64(2),
+                    reader.GetString(3)
+                );
         }
 
-        var files = roots.SelectMany(path => Chats.Discover(path, includeAgents))
+        var files = roots
+            .SelectMany(path => Chats.Discover(path, includeAgents))
             .Distinct(Paths.Comparer)
             .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
-            .OrderBy(path => path, Paths.Comparer).ToList();
+            .OrderBy(path => path, Paths.Comparer)
+            .ToList();
         var present = new HashSet<string>(Paths.Comparer);
-        var work = new List<(string Path, long From, long FromLine, long Length, string LastWrite, bool Replace)>();
+        var work =
+            new List<(
+                string Path,
+                long From,
+                long FromLine,
+                long Length,
+                string LastWrite,
+                bool Replace
+            )>();
         foreach (var path in files)
         {
             var full = Path.GetFullPath(path);
@@ -91,21 +117,53 @@ internal static class ChatTextIndex
         {
             var part = work.GetRange(from, Math.Min(slice, work.Count - from));
             var results = new ParseResult[part.Count];
-            Parallel.For(0, part.Count, new ParallelOptions { MaxDegreeOfParallelism = Embedder.Threads },
-                i => results[i] = Chats.ParseFile(part[i].Path, part[i].Path, part[i].From, part[i].FromLine, null,
-                    includeAgents));
+            Parallel.For(
+                0,
+                part.Count,
+                new ParallelOptions { MaxDegreeOfParallelism = Embedder.Threads },
+                i =>
+                    results[i] = Chats.ParseFile(
+                        part[i].Path,
+                        part[i].Path,
+                        part[i].From,
+                        part[i].FromLine,
+                        null,
+                        includeAgents
+                    )
+            );
 
             using var tx = c.BeginTransaction();
-            using var insert = Db.Command(c, """
-                                             INSERT INTO chat_rows(file, line, chunk, source, session, cwd, role, ts, uuid, preview)
-                                             VALUES($f, $l, $k, $s, $se, $cwd, $r, $ts, $u, $p) RETURNING id
-                                             """, ("$f", ""), ("$l", 0L), ("$k", 0), ("$s", ""), ("$se", ""),
-                ("$cwd", ""), ("$r", ""), ("$ts", ""),
-                ("$u", ""), ("$p", ""));
-            using var fts = Db.Command(c, "INSERT INTO chat_fts(rowid, text) VALUES($id, $t)", ("$id", 0L), ("$t", ""));
-            using var state = Db.Command(c,
+            using var insert = Db.Command(
+                c,
+                """
+                INSERT INTO chat_rows(file, line, chunk, source, session, cwd, role, ts, uuid, preview)
+                VALUES($f, $l, $k, $s, $se, $cwd, $r, $ts, $u, $p) RETURNING id
+                """,
+                ("$f", ""),
+                ("$l", 0L),
+                ("$k", 0),
+                ("$s", ""),
+                ("$se", ""),
+                ("$cwd", ""),
+                ("$r", ""),
+                ("$ts", ""),
+                ("$u", ""),
+                ("$p", "")
+            );
+            using var fts = Db.Command(
+                c,
+                "INSERT INTO chat_fts(rowid, text) VALUES($id, $t)",
+                ("$id", 0L),
+                ("$t", "")
+            );
+            using var state = Db.Command(
+                c,
                 "INSERT OR REPLACE INTO chat_files(path, length, lines, last_write) VALUES($p, $len, $lines, $w)",
-                ("$p", ""), ("$len", 0L), ("$lines", 0L), ("$w", ""));
+                ("$p", ""),
+                ("$len", 0L),
+                ("$lines", 0L),
+                ("$w", "")
+            );
             for (var i = 0; i < part.Count; i++)
             {
                 var w = part[i];
@@ -131,7 +189,9 @@ internal static class ChatTextIndex
 
                 items += result.Items.Count;
                 state.Parameters["$p"].Value = w.Path;
-                state.Parameters["$len"].Value = Transcript.IsCompressed(w.Path) ? w.Length : result.Consumed;
+                state.Parameters["$len"].Value = Transcript.IsCompressed(w.Path)
+                    ? w.Length
+                    : result.Consumed;
                 state.Parameters["$lines"].Value = w.FromLine + result.Lines;
                 state.Parameters["$w"].Value = w.LastWrite;
                 state.ExecuteNonQuery();
@@ -140,19 +200,25 @@ internal static class ChatTextIndex
             tx.Commit();
             if (work.Count > slice)
                 Console.Error.WriteLine(
-                    $"  chats full text: {Math.Min(from + slice, work.Count)} / {work.Count} files, {items} items");
+                    $"  chats full text: {Math.Min(from + slice, work.Count)} / {work.Count} files, {items} items"
+                );
         }
 
         Db.Exec(c, "PRAGMA wal_checkpoint(TRUNCATE)");
         Console.Error.WriteLine(
             $"chats: full text for {items} new items from {work.Count} file(s), {removed.Count} removed "
-            + $"in {sw.Elapsed.TotalSeconds:F1} s");
+                + $"in {sw.Elapsed.TotalSeconds:F1} s"
+        );
         return 0;
     }
 
     private static void Drop(SqliteConnection c, string path)
     {
-        Db.Exec(c, "DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_rows WHERE file = $f)", ("$f", path));
+        Db.Exec(
+            c,
+            "DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_rows WHERE file = $f)",
+            ("$f", path)
+        );
         Db.Exec(c, "DELETE FROM chat_rows WHERE file = $f", ("$f", path));
         Db.Exec(c, "DELETE FROM chat_files WHERE path = $f", ("$f", path));
     }
@@ -181,17 +247,33 @@ internal static class ChatTextIndex
         using var c = SearchDatabase.Open(root, false, ReaderBusyMs);
         if (!SearchDatabase.Ready(c))
             return list;
-        using var command = Db.Command(c, """
-                                          SELECT r.source, r.file, r.line, r.uuid, r.chunk, r.session, r.cwd, r.role, r.ts, r.preview, bm25(chat_fts) AS s
-                                          FROM chat_fts JOIN chat_rows r ON r.id = chat_fts.rowid
-                                          WHERE chat_fts MATCH $q ORDER BY s LIMIT $n
-                                          """, ("$q", match), ("$n", n));
+        using var command = Db.Command(
+            c,
+            """
+            SELECT r.source, r.file, r.line, r.uuid, r.chunk, r.session, r.cwd, r.role, r.ts, r.preview, bm25(chat_fts) AS s
+            FROM chat_fts JOIN chat_rows r ON r.id = chat_fts.rowid
+            WHERE chat_fts MATCH $q ORDER BY s LIMIT $n
+            """,
+            ("$q", match),
+            ("$n", n)
+        );
         using var reader = command.ExecuteReader();
         while (reader.Read())
-            list.Add(ChatIndex.MakeRow(reader.GetString(0), (float)-reader.GetDouble(10), reader.GetString(1),
-                reader.GetInt64(2),
-                reader.GetString(3), reader.GetInt32(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
-                reader.GetString(8), reader.GetString(9)));
+            list.Add(
+                ChatIndex.MakeRow(
+                    reader.GetString(0),
+                    (float)-reader.GetDouble(10),
+                    reader.GetString(1),
+                    reader.GetInt64(2),
+                    reader.GetString(3),
+                    reader.GetInt32(4),
+                    reader.GetString(5),
+                    reader.GetString(6),
+                    reader.GetString(7),
+                    reader.GetString(8),
+                    reader.GetString(9)
+                )
+            );
         return list;
     }
 }

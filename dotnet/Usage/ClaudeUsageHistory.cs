@@ -6,13 +6,18 @@ namespace MemFind.Usage;
 
 internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 {
-    private readonly string? agentFile = Path.GetFileName(path).StartsWith("agent-", StringComparison.OrdinalIgnoreCase)
+    private readonly string? agentFile = Path.GetFileName(path)
+        .StartsWith("agent-", StringComparison.OrdinalIgnoreCase)
         ? Path.GetFileName(path).Split('.')[0][6..]
         : null;
 
-    private readonly Dictionary<string, List<(string Fingerprint, List<SearchHit> Hits)>> blobs = [];
+    private readonly Dictionary<string, List<(string Fingerprint, List<SearchHit> Hits)>> blobs =
+    [];
     private readonly HashSet<string> displayed = [];
-    private readonly Dictionary<string, (string Session, string? Turn, SearchHit Hit, bool Shell)> pending = [];
+    private readonly Dictionary<
+        string,
+        (string Session, string? Turn, SearchHit Hit, bool Shell)
+    > pending = [];
     private readonly Dictionary<string, string> turns = [];
     private readonly Dictionary<string, string> unresolvedParents = [];
 
@@ -21,7 +26,8 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         var type = Str(record, "type");
         if (Str(record, "sessionId") is not { Length: > 0 } session)
             return;
-        var fileAgent = Field(record, "isSidechain").ValueKind == JsonValueKind.False ? null : agentFile;
+        var fileAgent =
+            Field(record, "isSidechain").ValueKind == JsonValueKind.False ? null : agentFile;
         if ((Str(record, "agentId") ?? fileAgent) is { Length: > 0 } agent)
             session += "/" + agent;
         var message = Field(record, "message");
@@ -30,12 +36,27 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         var uuid = Str(record, "uuid");
         var parent = Str(record, "parentUuid");
         var turn = FindTurn(parent);
-        if (type == "user" && !Flag(record, "isMeta") && !Flag(record, "isCompactSummary") &&
-            (content.ValueKind == JsonValueKind.String ||
-             (content.ValueKind == JsonValueKind.Array && content.GetArrayLength() > 0 &&
-              content.EnumerateArray().All(b => Str(b, "type") is "text" or "image" or "document"))))
+        if (
+            type == "user"
+            && !Flag(record, "isMeta")
+            && !Flag(record, "isCompactSummary")
+            && (
+                content.ValueKind == JsonValueKind.String
+                || (
+                    content.ValueKind == JsonValueKind.Array
+                    && content.GetArrayLength() > 0
+                    && content
+                        .EnumerateArray()
+                        .All(b => Str(b, "type") is "text" or "image" or "document")
+                )
+            )
+        )
             turn = Str(record, "promptId") ?? uuid;
-        if (type == "attachment" && Str(attachment, "type") == "queued_command" && Flag(attachment, "humanTurn"))
+        if (
+            type == "attachment"
+            && Str(attachment, "type") == "queued_command"
+            && Flag(attachment, "humanTurn")
+        )
             turn = Str(attachment, "source_uuid") ?? uuid;
         if (uuid != null && turn != null)
             turns[uuid] = turn;
@@ -44,39 +65,68 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 
         if (type == "api-request-blob")
         {
-            if (Str(message, "role") == "system" && Str(record, "hash") is { } hash &&
-                content.ValueKind == JsonValueKind.Array)
+            if (
+                Str(message, "role") == "system"
+                && Str(record, "hash") is { } hash
+                && content.ValueKind == JsonValueKind.Array
+            )
                 foreach (var part in content.EnumerateArray())
                     if (Str(part, "type") == "text" && Str(part, "text") is { } text)
                         ReadBlob(hash, text);
             return;
         }
 
-        if (Field(record, "timestamp") is not { ValueKind: JsonValueKind.String } timestamp ||
-            !timestamp.TryGetDateTimeOffset(out var at))
+        if (
+            Field(record, "timestamp") is not { ValueKind: JsonValueKind.String } timestamp
+            || !timestamp.TryGetDateTimeOffset(out var at)
+        )
             return;
         if (type == "api-request")
         {
             var tail = Field(record, "tail");
             if (tail.ValueKind == JsonValueKind.Array)
                 foreach (var part in tail.EnumerateArray())
-                    if (part.ValueKind == JsonValueKind.String && blobs.Remove(part.GetString()!, out var blocks))
+                    if (
+                        part.ValueKind == JsonValueKind.String
+                        && blobs.Remove(part.GetString()!, out var blocks)
+                    )
                         foreach (var block in blocks)
                             if (displayed.Add(block.Fingerprint))
-                                input.Emit(session, null, "blob:" + block.Fingerprint, at, "shown", block.Hits);
+                                input.Emit(
+                                    session,
+                                    null,
+                                    "blob:" + block.Fingerprint,
+                                    at,
+                                    "shown",
+                                    block.Hits
+                                );
             return;
         }
 
-        if (type == "attachment" && Str(attachment, "type") == "hook_additional_context" &&
-            (Str(attachment, "hookEvent") ?? Str(attachment, "hookName")) == "UserPromptSubmit" &&
-            Field(attachment, "content") is { ValueKind: JsonValueKind.Array } contexts && uuid != null)
+        if (
+            type == "attachment"
+            && Str(attachment, "type") == "hook_additional_context"
+            && (Str(attachment, "hookEvent") ?? Str(attachment, "hookName")) == "UserPromptSubmit"
+            && Field(attachment, "content") is { ValueKind: JsonValueKind.Array } contexts
+            && uuid != null
+        )
         {
             foreach (var context in contexts.EnumerateArray())
             {
-                if (context.ValueKind != JsonValueKind.String || Block(context.GetString()!) is not { } block)
+                if (
+                    context.ValueKind != JsonValueKind.String
+                    || Block(context.GetString()!) is not { } block
+                )
                     continue;
                 displayed.Add(block.Fingerprint);
-                input.Emit(session, turn, "global:" + uuid + ":" + block.Fingerprint, at, "shown", block.Hits);
+                input.Emit(
+                    session,
+                    turn,
+                    "global:" + uuid + ":" + block.Fingerprint,
+                    at,
+                    "shown",
+                    block.Hits
+                );
             }
 
             return;
@@ -94,22 +144,32 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
                 var offset = Field(args, "offset");
                 var hit = name switch
                 {
-                    "Read" when Str(args, "file_path") is { } file =>
-                        input.Opened(file,
-                            offset.ValueKind == JsonValueKind.Number && offset.TryGetInt64(out var start) ? start : 0,
-                            cwd),
-                    "Bash" or "PowerShell" when Str(args, "command") is { } command && !Flag(args, "run_in_background")
-                        =>
-                        input.CommandRead(command, cwd),
-                    _ => null
+                    "Read" when Str(args, "file_path") is { } file => input.Opened(
+                        file,
+                        offset.ValueKind == JsonValueKind.Number
+                        && offset.TryGetInt64(out var start)
+                            ? start
+                            : 0,
+                        cwd
+                    ),
+                    "Bash"
+                    or "PowerShell"
+                        when Str(args, "command") is { } command
+                            && !Flag(args, "run_in_background") => input.CommandRead(command, cwd),
+                    _ => null,
                 };
                 if (hit != null)
                     pending[id] = (session, turn, hit, name != "Read");
             }
 
-            if (type == "user" && Str(part, "type") == "tool_result" && Str(part, "tool_use_id") is { } tool &&
-                pending.Remove(tool, out var call) && !Flag(part, "is_error") &&
-                Confirmed(call.Shell, Field(record, "toolUseResult"), Field(part, "content")))
+            if (
+                type == "user"
+                && Str(part, "type") == "tool_result"
+                && Str(part, "tool_use_id") is { } tool
+                && pending.Remove(tool, out var call)
+                && !Flag(part, "is_error")
+                && Confirmed(call.Shell, Field(record, "toolUseResult"), Field(part, "content"))
+            )
                 input.Emit(call.Session, call.Turn, "global:" + tool, at, "opened", [call.Hit]);
         }
     }
@@ -133,17 +193,24 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         if (result.ValueKind == JsonValueKind.Object)
         {
             if (!shell)
-                return Str(result, "type") == "text" && Nonempty(Field(Field(result, "file"), "content"));
-            return !Flag(result, "interrupted") && Str(result, "backgroundTaskId") == null &&
-                   !Nonempty(Field(result, "stderr")) && Nonempty(Field(result, "stdout"));
+                return Str(result, "type") == "text"
+                    && Nonempty(Field(Field(result, "file"), "content"));
+            return !Flag(result, "interrupted")
+                && Str(result, "backgroundTaskId") == null
+                && !Nonempty(Field(result, "stderr"))
+                && Nonempty(Field(result, "stdout"));
         }
 
         if (result.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
             return false;
         return content.ValueKind == JsonValueKind.String
             ? !string.IsNullOrWhiteSpace(content.GetString())
-            : content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(b =>
-                Str(b, "type") == "text" && !string.IsNullOrWhiteSpace(Str(b, "text")));
+            : content.ValueKind == JsonValueKind.Array
+                && content
+                    .EnumerateArray()
+                    .Any(b =>
+                        Str(b, "type") == "text" && !string.IsNullOrWhiteSpace(Str(b, "text"))
+                    );
     }
 
     private void ReadBlob(string hash, string text)
@@ -154,7 +221,11 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         {
             var atLineStart = start == 0 || text[start - 1] == '\n';
             start += prefix.Length;
-            if (atLineStart && Block(text[start..]) is { } block && !displayed.Contains(block.Fingerprint))
+            if (
+                atLineStart
+                && Block(text[start..]) is { } block
+                && !displayed.Contains(block.Fingerprint)
+            )
             {
                 if (!blobs.TryGetValue(hash, out var list))
                     blobs[hash] = list = [];
@@ -173,17 +244,23 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
             lines.Append('\n').Append(row);
         var block = lines.ToString();
         var hits = input.Displayed(block);
-        return hits.Count == 0 ? null : (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(block))), hits);
+        return hits.Count == 0
+            ? null
+            : (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(block))), hits);
     }
 
     private static JsonElement Field(JsonElement obj, string key)
     {
-        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value) ? value : default;
+        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value)
+            ? value
+            : default;
     }
 
     private static string? Str(JsonElement obj, string key)
     {
-        return Field(obj, key) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+        return Field(obj, key) is { ValueKind: JsonValueKind.String } value
+            ? value.GetString()
+            : null;
     }
 
     private static bool Flag(JsonElement obj, string key)

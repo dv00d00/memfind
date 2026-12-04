@@ -11,6 +11,8 @@ internal sealed record HitLeg(
 {
     public static List<HitLeg>? From(List<RankFusion.Leg>? legs)
     {
-        return legs?.Select(leg => new HitLeg(leg.Model, Math.Round(leg.Score, 4), leg.Rank)).ToList();
+        return legs
+            ?.Select(leg => new HitLeg(leg.Model, Math.Round(leg.Score, 4), leg.Rank))
+            .ToList();
     }
 }

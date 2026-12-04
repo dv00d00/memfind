@@ -6,5 +6,5 @@ internal enum TranscriptSources
 {
     Claude = 1,
     Codex = 2,
-    All = Claude | Codex
+    All = Claude | Codex,
 }

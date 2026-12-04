@@ -6,7 +6,14 @@ namespace MemFind.Chats;
 /// <summary>Prints the message a hit's <c>path:line</c> anchor points at, with its neighbours.</summary>
 internal static class Show
 {
-    public static int Run(string path, long anchor, int context, bool json, bool includeAgents, Stream stdout)
+    public static int Run(
+        string path,
+        long anchor,
+        int context,
+        bool json,
+        bool includeAgents,
+        Stream stdout
+    )
     {
         if (!File.Exists(path))
         {
@@ -135,7 +142,8 @@ internal static class Show
                     line = line[..^1];
 
                 var message = Chats.Message.Empty;
-                var keep = line.Length > 0 && transcript.TryRead(line, number, includeAgents, out message);
+                var keep =
+                    line.Length > 0 && transcript.TryRead(line, number, includeAgents, out message);
                 if (number == anchor && !keep)
                 {
                     bad = true;

@@ -22,10 +22,11 @@ internal static partial class ContextHook
     // Candidates per source; the gate, exclusions and dedup then keep k of them.
     private const int Candidates = 64;
 
-    internal const string Header = "memfind: memories, past chats and subagent chats matching this prompt - Read the "
-                                   + "relevant ones before searching the filesystem; source is the second column (memory = curated store, "
-                                   + "chat = main session, agent = subagent transcript whose \"user\" is the brief); chat and agent hits are "
-                                   + "speculative (`memfind show <path:line> -c 3` for context):";
+    internal const string Header =
+        "memfind: memories, past chats and subagent chats matching this prompt - Read the "
+        + "relevant ones before searching the filesystem; source is the second column (memory = curated store, "
+        + "chat = main session, agent = subagent transcript whose \"user\" is the brief); chat and agent hits are "
+        + "speculative (`memfind show <path:line> -c 3` for context):";
 
     private const uint DetachedProcess = 0x8;
     private const uint CreateNewProcessGroup = 0x200;
@@ -41,19 +42,31 @@ internal static partial class ContextHook
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly Dictionary<ModelSpec, string> Started = [];
 
-    public static int Run(string store, ModelSpec[] specs, RecencyOptions recency, int k, int budgetMs, Stream stdout,
-        bool lexical = false, bool hostGpu = false)
+    public static int Run(
+        string store,
+        ModelSpec[] specs,
+        RecencyOptions recency,
+        int k,
+        int budgetMs,
+        Stream stdout,
+        bool lexical = false,
+        bool hostGpu = false
+    )
     {
         // The host's timeout starts before the runtime does; charge startup against the budget.
-        var remaining = TimeSpan.FromMilliseconds(budgetMs) - (DateTime.Now - Process.GetCurrentProcess().StartTime);
+        var remaining =
+            TimeSpan.FromMilliseconds(budgetMs)
+            - (DateTime.Now - Process.GetCurrentProcess().StartTime);
         Console.SetError(TextWriter.Null);
         var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu));
         try
         {
             if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result is { } context)
             {
-                using var writer = new Utf8JsonWriter(stdout,
-                    new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+                using var writer = new Utf8JsonWriter(
+                    stdout,
+                    new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
+                );
                 writer.WriteStartObject();
                 writer.WriteStartObject("hookSpecificOutput");
                 writer.WriteString("hookEventName", "UserPromptSubmit");
@@ -99,11 +112,24 @@ internal static partial class ContextHook
     [LibraryImport("libc")]
     private static partial void _exit(int status);
 
-    [LibraryImport("kernel32.dll", EntryPoint = "CreateProcessW", StringMarshalling = StringMarshalling.Utf16)]
+    [LibraryImport(
+        "kernel32.dll",
+        EntryPoint = "CreateProcessW",
+        StringMarshalling = StringMarshalling.Utf16
+    )]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CreateProcess(string? application, char[] commandLine, nint processAttributes,
-        nint threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, nint environment,
-        string? directory, in StartupInfo startup, out ProcessInformation information);
+    private static partial bool CreateProcess(
+        string? application,
+        char[] commandLine,
+        nint processAttributes,
+        nint threadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandles,
+        uint flags,
+        nint environment,
+        string? directory,
+        in StartupInfo startup,
+        out ProcessInformation information
+    );
 
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -117,12 +143,18 @@ internal static partial class ContextHook
     {
         var head = prompt.AsSpan(0, Math.Min(prompt.Length, 400));
         return head.Contains("<task-notification>", StringComparison.Ordinal)
-               || head.Contains("<agent-message from=", StringComparison.Ordinal)
-               || head.TrimStart().StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal);
+            || head.Contains("<agent-message from=", StringComparison.Ordinal)
+            || head.TrimStart().StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal);
     }
 
-    private static string? Context(string store, ModelSpec[] specs, RecencyOptions recency, int k, bool lexical,
-        bool hostGpu)
+    private static string? Context(
+        string store,
+        ModelSpec[] specs,
+        RecencyOptions recency,
+        int k,
+        bool lexical,
+        bool hostGpu
+    )
     {
         // Runs on the work task, so an open stdin is bounded by the caller's deadline.
         string input;
@@ -134,19 +166,26 @@ internal static partial class ContextHook
         using var document = JsonDocument.Parse(input);
         var evt = document.RootElement;
         var prompt = Get(evt, "prompt");
-        if (Get(evt, "hook_event_name") != "UserPromptSubmit"
+        if (
+            Get(evt, "hook_event_name") != "UserPromptSubmit"
             || HarnessMade(prompt)
-            || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3)
+            || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3
+        )
             return null;
 
-        var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind");
+        var cache = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "memfind"
+        );
         if (!Prepared(cache, store, specs))
             return null;
 
         Embedder.AllowDownloads = false;
         // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
-        var query = prompt.Length > 2000 ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)] : prompt;
+        var query =
+            prompt.Length > 2000
+                ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)]
+                : prompt;
         var embedders = new Dictionary<ModelSpec, Task<Embedder>>();
         try
         {
@@ -167,12 +206,15 @@ internal static partial class ContextHook
             try
             {
                 if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
-                    File.AppendAllText(log, string.Create(CultureInfo.InvariantCulture,
-                        $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(Embedder.QueryVectors.ContainsKey(s) ? "host" : Started.GetValueOrDefault(s) ?? "local")}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"));
+                    File.AppendAllText(
+                        log,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(Embedder.QueryVectors.ContainsKey(s) ? "host" : Started.GetValueOrDefault(s) ?? "local")}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
+                        )
+                    );
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -184,18 +226,30 @@ internal static partial class ContextHook
 
     private static string Tag(ModelSpec spec, bool gpu)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind",
-            spec.Name);
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "memfind",
+            spec.Name
+        );
         var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Embedder.QueryThreads);
         if (gpu)
             key.Append("|cuda");
-        foreach (var file in spec.Files.Select(f => Path.Combine(dir, f.File)).Append(Environment.ProcessPath!))
+        foreach (
+            var file in spec
+                .Files.Select(f => Path.Combine(dir, f.File))
+                .Append(Environment.ProcessPath!)
+        )
         {
             var info = new FileInfo(file);
-            key.Append('|').Append(info.Exists ? info.Length : -1).Append('|').Append(info.LastWriteTimeUtc.Ticks);
+            key.Append('|')
+                .Append(info.Exists ? info.Length : -1)
+                .Append('|')
+                .Append(info.LastWriteTimeUtc.Ticks);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..12];
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[
+            ..12
+        ];
     }
 
     /// <summary>The query vector from a running `memfind serve` for this model, or null to embed in-process.</summary>
@@ -213,24 +267,43 @@ internal static partial class ContextHook
                 var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
                 // Same --threads, so the host lands on this hook's tag; the exe's folder, so it never pins the
                 // hook's working directory.
-                if (CreateProcess(null, string.Create(CultureInfo.InvariantCulture,
-                                $"\"{Environment.ProcessPath}\" serve --model {spec.Key} --threads {Embedder.QueryThreads}{(gpu ? " --gpu" : "")}\0")
+                if (
+                    CreateProcess(
+                        null,
+                        string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"\"{Environment.ProcessPath}\" serve --model {spec.Key} --threads {Embedder.QueryThreads}{(gpu ? " --gpu" : "")}\0"
+                            )
                             .ToCharArray(),
-                        0, 0, false, DetachedProcess | CreateNewProcessGroup, 0,
-                        Path.GetDirectoryName(Environment.ProcessPath), startup, out var created))
+                        0,
+                        0,
+                        false,
+                        DetachedProcess | CreateNewProcessGroup,
+                        0,
+                        Path.GetDirectoryName(Environment.ProcessPath),
+                        startup,
+                        out var created
+                    )
+                )
                 {
                     CloseHandle(created.Process);
                     CloseHandle(created.Thread);
-                    Started[spec] = string.Create(CultureInfo.InvariantCulture,
-                        $"started({spawn.ElapsedMilliseconds}ms)");
+                    Started[spec] = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"started({spawn.ElapsedMilliseconds}ms)"
+                    );
                 }
 
                 return null;
             }
 
             var text = StrictUtf8.GetBytes(query);
-            using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
-                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+            using var pipe = new NamedPipeClientStream(
+                ".",
+                name,
+                PipeDirection.InOut,
+                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous
+            );
             pipe.Connect(ConnectMs);
             var message = new byte[4 + text.Length];
             BinaryPrimitives.WriteInt32LittleEndian(message, text.Length);
@@ -261,9 +334,7 @@ internal static partial class ContextHook
             if (!single.WaitOne(0))
                 return 0;
         }
-        catch (AbandonedMutexException)
-        {
-        }
+        catch (AbandonedMutexException) { }
 
         // The hook's own load path, so a served CPU vector matches an in-process one bit for bit.
         var embedder = Embedder.Load(spec, gpu, true);
@@ -275,8 +346,13 @@ internal static partial class ContextHook
                 while (true)
                     try
                     {
-                        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, PipeInstances,
-                            PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
+                        using var pipe = new NamedPipeServerStream(
+                            name,
+                            PipeDirection.InOut,
+                            PipeInstances,
+                            PipeTransmissionMode.Byte,
+                            PipeOptions.CurrentUserOnly
+                        );
                         pipe.WaitForConnection();
                         pipe.ReadExactly(length);
                         var text = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
@@ -295,7 +371,10 @@ internal static partial class ContextHook
                     {
                         // A hook killed at its deadline drops the connection; keep serving.
                     }
-            }) { IsBackground = true }.Start();
+            })
+            {
+                IsBackground = true,
+            }.Start();
         while (Environment.TickCount64 - Interlocked.Read(ref last) < idleMinutes * 60_000L)
             Thread.Sleep(10_000);
         return 0;
@@ -303,8 +382,10 @@ internal static partial class ContextHook
 
     internal static bool Prepared(string cache, string store, ModelSpec[] specs)
     {
-        return specs.All(spec => spec.Files.All(file => Ready(Path.Combine(cache, spec.Name, file.File)))
-                                 && (Ready(Index.PathFor(store, spec)) || Ready(ChatIndex.VecPath(store, spec))));
+        return specs.All(spec =>
+            spec.Files.All(file => Ready(Path.Combine(cache, spec.Name, file.File)))
+            && (Ready(Index.PathFor(store, spec)) || Ready(ChatIndex.VecPath(store, spec)))
+        );
     }
 
     private static bool Ready(string file)
@@ -328,16 +409,28 @@ internal static partial class ContextHook
         return best;
     }
 
-    internal static double Rank(double score, DateTimeOffset? timestamp, RecencyOptions recency, DateTimeOffset now)
+    internal static double Rank(
+        double score,
+        DateTimeOffset? timestamp,
+        RecencyOptions recency,
+        DateTimeOffset now
+    )
     {
-        var ageDays = timestamp is { } ts ? Math.Max(0, (now - ts).TotalDays) : double.PositiveInfinity;
+        var ageDays = timestamp is { } ts
+            ? Math.Max(0, (now - ts).TotalDays)
+            : double.PositiveInfinity;
         return score + recency.Boost / Math.Sqrt(1 + 3 * ageDays / recency.HalfLifeDays);
     }
 
-    internal static string? BuildContext(JsonElement evt,
+    internal static string? BuildContext(
+        JsonElement evt,
         List<(IndexItem Item, float Score, List<RankFusion.Leg>? Legs)> memories,
         List<(ChatIndex.Row Row, float Score, List<RankFusion.Leg>? Legs)> chats,
-        ModelSpec[] specs, RecencyOptions recency, int k, DateTimeOffset? now = null)
+        ModelSpec[] specs,
+        RecencyOptions recency,
+        int k,
+        DateTimeOffset? now = null
+    )
     {
         var clock = now ?? DateTimeOffset.UtcNow;
         var session = Get(evt, "session_id");
@@ -353,27 +446,47 @@ internal static partial class ContextHook
             if (!bodies.Add(Collapse(item.Description.Length > 0 ? item.Description : item.Title)))
                 continue;
             // Codex memory passages are chunks of a longer file: anchor and shorten them like chat text.
-            lines.Add(item.Line > 0
-                ? string.Create(CultureInfo.InvariantCulture,
-                    $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(item.Description)}")
-                : string.Create(CultureInfo.InvariantCulture,
-                    $"  {similarity:0.00}  memory  {item.File}  {item.Title} - {item.Description}"));
+            lines.Add(
+                item.Line > 0
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(item.Description)}"
+                    )
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"  {similarity:0.00}  memory  {item.File}  {item.Title} - {item.Description}"
+                    )
+            );
             count++;
         }
 
         count = 0;
-        foreach (var (row, similarity) in Gated(chats, row => Timestamp(row.Ts), specs, recency, clock))
+        foreach (
+            var (row, similarity) in Gated(chats, row => Timestamp(row.Ts), specs, recency, clock)
+        )
         {
             if (count == k)
                 break;
-            if ((session.Length > 0 && row.Session == session)
-                || (transcript.Length > 0 &&
-                    Paths.Comparer.Equals(Path.GetFullPath(row.Path), Path.GetFullPath(transcript)))
-                || !bodies.Add(Collapse(row.Text)))
+            if (
+                (session.Length > 0 && row.Session == session)
+                || (
+                    transcript.Length > 0
+                    && Paths.Comparer.Equals(
+                        Path.GetFullPath(row.Path),
+                        Path.GetFullPath(transcript)
+                    )
+                )
+                || !bodies.Add(Collapse(row.Text))
+            )
                 continue;
-            var date = Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
-            lines.Add(string.Create(CultureInfo.InvariantCulture,
-                $"  {similarity:0.00}  {row.Source,-6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}"));
+            var date =
+                Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
+            lines.Add(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"  {similarity:0.00}  {row.Source, -6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}"
+                )
+            );
             count++;
         }
 
@@ -392,21 +505,39 @@ internal static partial class ContextHook
 
     private static IEnumerable<(T Hit, double Similarity)> Gated<T>(
         List<(T Hit, float Score, List<RankFusion.Leg>? Legs)> hits,
-        Func<T, DateTimeOffset?>? timestamp, ModelSpec[] specs, RecencyOptions recency, DateTimeOffset now)
+        Func<T, DateTimeOffset?>? timestamp,
+        ModelSpec[] specs,
+        RecencyOptions recency,
+        DateTimeOffset now
+    )
     {
         return hits.OrderByDescending(h => h.Score)
             // Single-model chat ranks use one RRF leg, assigned before the relevance gate.
-            .Select((h, i) => (h.Hit, Similarity: Similarity(h.Score, h.Legs, specs),
-                Score: timestamp is not null && h.Legs is null ? 1d / (RankFusion.RrfK + i + 1) : h.Score))
+            .Select(
+                (h, i) =>
+                    (
+                        h.Hit,
+                        Similarity: Similarity(h.Score, h.Legs, specs),
+                        Score: timestamp is not null && h.Legs is null
+                            ? 1d / (RankFusion.RrfK + i + 1)
+                            : h.Score
+                    )
+            )
             .Where(h => h.Similarity is not null)
-            .OrderByDescending(h => timestamp is null ? h.Score : Rank(h.Score, timestamp(h.Hit), recency, now))
+            .OrderByDescending(h =>
+                timestamp is null ? h.Score : Rank(h.Score, timestamp(h.Hit), recency, now)
+            )
             .Select(h => (h.Hit, h.Similarity!.Value));
     }
 
     private static DateTimeOffset? Timestamp(string ts)
     {
-        return DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+        return DateTimeOffset.TryParse(
+            ts,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var parsed
+        )
             ? parsed
             : null;
     }
@@ -420,13 +551,17 @@ internal static partial class ContextHook
     {
         text = Collapse(text);
         // A lone high surrogate would make the JSON writer throw and drop the whole context.
-        return text.Length > 160 ? text[..(char.IsHighSurrogate(text[159]) ? 159 : 160)] + "..." : text;
+        return text.Length > 160
+            ? text[..(char.IsHighSurrogate(text[159]) ? 159 : 160)] + "..."
+            : text;
     }
 
     private static string Get(JsonElement element, string name)
     {
-        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
-                                                         && value.ValueKind == JsonValueKind.String
+        return
+            element.ValueKind == JsonValueKind.Object
+            && element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
     }
@@ -435,16 +570,31 @@ internal static partial class ContextHook
     private struct StartupInfo
     {
         public int Size;
-        public nint Reserved, Desktop, Title;
-        public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
-        public short ShowWindow, Reserved2Size;
-        public nint Reserved2, StdInput, StdOutput, StdError;
+        public nint Reserved,
+            Desktop,
+            Title;
+        public int X,
+            Y,
+            XSize,
+            YSize,
+            XCountChars,
+            YCountChars,
+            FillAttribute,
+            Flags;
+        public short ShowWindow,
+            Reserved2Size;
+        public nint Reserved2,
+            StdInput,
+            StdOutput,
+            StdError;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ProcessInformation
     {
-        public nint Process, Thread;
-        public int ProcessId, ThreadId;
+        public nint Process,
+            Thread;
+        public int ProcessId,
+            ThreadId;
     }
 }

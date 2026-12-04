@@ -27,7 +27,10 @@ internal static class IndexStats
             writer.WriteNumber("metaVersion"u8, main.State.MetaVersion);
             writer.WriteNumber("vecBytes"u8, main.VecSize);
             writer.WriteNumber("metaBytes"u8, ChatIndex.Size(ChatIndex.MetaPath(store, main.Spec)));
-            writer.WriteNumber("stateBytes"u8, ChatIndex.Size(ChatIndex.StatePath(store, main.Spec)));
+            writer.WriteNumber(
+                "stateBytes"u8,
+                ChatIndex.Size(ChatIndex.StatePath(store, main.Spec))
+            );
             writer.WriteNumber("threads"u8, Embedder.Threads);
             writer.WriteNumber("batch"u8, Embedder.BatchSize);
             writer.WriteNumber("cores"u8, Environment.ProcessorCount);
@@ -91,7 +94,8 @@ internal static class IndexStats
         }
 
         Console.WriteLine(
-            $"memfind.db     {ChatIndex.Size(SearchDatabase.PathFor(store)) / 1048576} MB (full text; document passages and vectors)");
+            $"memfind.db     {ChatIndex.Size(SearchDatabase.PathFor(store)) / 1048576} MB (full text; document passages and vectors)"
+        );
         foreach (var c in DocIndex.Collections(store, null))
             Console.WriteLine(
                 $"{("docs." + c.Name).PadRight(14)} {c.Files} files, {c.Passages} passages, models {(c.Models.Count == 0 ? "(none)" : string.Join(',', c.Models))}, {c.Root}"

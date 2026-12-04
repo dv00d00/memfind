@@ -29,7 +29,10 @@ internal static class Chats
     private static void Walk(string dir, bool includeAgents, List<string> files)
     {
         foreach (var file in Directory.EnumerateFiles(dir))
-            if (file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || Transcript.IsCompressed(file))
+            if (
+                file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
+                || Transcript.IsCompressed(file)
+            )
                 files.Add(file);
 
         foreach (var sub in new DirectoryInfo(dir).EnumerateDirectories())
@@ -69,7 +72,8 @@ internal static class Chats
             return result;
         }
 
-        if (stream.CanSeek) stream.Position = from;
+        if (stream.CanSeek)
+            stream.Position = from;
 
         var buffer = new byte[ReadChunk];
         var filled = 0;
@@ -124,7 +128,15 @@ internal static class Chats
                 if (line.Length == 0)
                     continue;
 
-                ReadLine(line, relative, fromLine + result.Lines, includeAgents, embedder, result, transcript);
+                ReadLine(
+                    line,
+                    relative,
+                    fromLine + result.Lines,
+                    includeAgents,
+                    embedder,
+                    result,
+                    transcript
+                );
             }
 
             consumed += start;
@@ -170,8 +182,11 @@ internal static class Chats
                     Preview = chunk.Length <= PreviewChars ? chunk : chunk[..PreviewChars],
                     Tokens = embedder is null
                         ? []
-                        : embedder.Encode(embedder.Spec.DocPrefix + chunk, embedder.Spec.ChatMaxTokens),
-                    Text = embedder is null ? chunk : ""
+                        : embedder.Encode(
+                            embedder.Spec.DocPrefix + chunk,
+                            embedder.Spec.ChatMaxTokens
+                        ),
+                    Text = embedder is null ? chunk : "",
                 }
             );
         }
@@ -214,7 +229,7 @@ internal static class Chats
 
             if (isType)
                 return reader.TokenType == JsonTokenType.String
-                       && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
+                    && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
 
             reader.Skip();
         }
@@ -435,7 +450,12 @@ internal static class Chats
                         reader.ValueTextEquals("SubagentHandback"u8)
                         || reader.ValueTextEquals("StructuredOutput"u8);
                 }
-                else if (inputProperty && isToolUse && isReport && reader.TokenType == JsonTokenType.StartObject)
+                else if (
+                    inputProperty
+                    && isToolUse
+                    && isReport
+                    && reader.TokenType == JsonTokenType.StartObject
+                )
                 {
                     ReadReport(ref reader, ref texts);
                 }
@@ -459,8 +479,11 @@ internal static class Chats
     {
         var depth = reader.CurrentDepth;
         while (reader.Read() && reader.CurrentDepth > depth)
-            if (reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } value
-                                                         && !string.IsNullOrWhiteSpace(value))
+            if (
+                reader.TokenType == JsonTokenType.String
+                && reader.GetString() is { Length: > 0 } value
+                && !string.IsNullOrWhiteSpace(value)
+            )
                 (texts ??= []).Add(value);
     }
 
@@ -548,7 +571,7 @@ internal static class Chats
                 Cwd = "",
                 Session = "",
                 Uuid = "",
-                Text = ""
+                Text = "",
             };
     }
 }

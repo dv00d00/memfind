@@ -6,7 +6,14 @@ namespace MemFind.Chats;
 /// <summary>Session metadata and the canonical message reader, shared by indexing and show.</summary>
 internal sealed record Transcript(bool Codex, bool Agent, string Session, string Cwd)
 {
-    public string Source => Codex ? Agent ? "codex-agent" : "codex" : Agent ? "agent" : "chat";
+    public string Source =>
+        Codex
+            ? Agent
+                ? "codex-agent"
+                : "codex"
+            : Agent
+                ? "agent"
+                : "chat";
 
     public static bool IsCompressed(string path)
     {
@@ -15,9 +22,16 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
 
     public static Stream Open(string path)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20,
-            FileOptions.SequentialScan);
-        if (!IsCompressed(path)) return stream;
+        var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            1 << 20,
+            FileOptions.SequentialScan
+        );
+        if (!IsCompressed(path))
+            return stream;
         try
         {
             return new DecompressionStream(stream);
@@ -39,55 +53,88 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
         var header = new char[65536];
         var length = 0;
         int next;
-        while (length < header.Length && (next = reader.Read()) >= 0 && next != '\n') header[length++] = (char)next;
+        while (length < header.Length && (next = reader.Read()) >= 0 && next != '\n')
+            header[length++] = (char)next;
         try
         {
             using var document = JsonDocument.Parse(new string(header, 0, length));
             var root = document.RootElement;
-            if (Get(root, "type") == "session_meta" && root.TryGetProperty("payload", out var payload)
-                                                    && payload.ValueKind == JsonValueKind.Object)
+            if (
+                Get(root, "type") == "session_meta"
+                && root.TryGetProperty("payload", out var payload)
+                && payload.ValueKind == JsonValueKind.Object
+            )
             {
-                agent |= payload.TryGetProperty("source", out var source)
-                         && ((source.ValueKind == JsonValueKind.Object && source.TryGetProperty("subagent", out _))
-                             || (source.ValueKind == JsonValueKind.String && source.GetString() == "subagent"));
+                agent |=
+                    payload.TryGetProperty("source", out var source)
+                    && (
+                        (
+                            source.ValueKind == JsonValueKind.Object
+                            && source.TryGetProperty("subagent", out _)
+                        )
+                        || (
+                            source.ValueKind == JsonValueKind.String
+                            && source.GetString() == "subagent"
+                        )
+                    );
                 return new Transcript(true, agent, Get(payload, "id"), Get(payload, "cwd"));
             }
         }
-        catch (JsonException)
-        {
-        }
+        catch (JsonException) { }
 
         return new Transcript(false, agent, "", "");
     }
 
-    public bool TryRead(ReadOnlySpan<byte> line, long number, bool includeAgents, out Chats.Message message)
+    public bool TryRead(
+        ReadOnlySpan<byte> line,
+        long number,
+        bool includeAgents,
+        out Chats.Message message
+    )
     {
         message = Chats.Message.Empty;
-        if (Agent && !includeAgents) return false;
-        if (!Codex) return Chats.TryReadKept(line, includeAgents, out message);
+        if (Agent && !includeAgents)
+            return false;
+        if (!Codex)
+            return Chats.TryReadKept(line, includeAgents, out message);
         try
         {
             var reader = new Utf8JsonReader(line);
             using var document = JsonDocument.ParseValue(ref reader);
             var root = document.RootElement;
-            if (Get(root, "type") != "response_item" || !root.TryGetProperty("payload", out var payload)
-                                                     || Get(payload, "type") != "message")
+            if (
+                Get(root, "type") != "response_item"
+                || !root.TryGetProperty("payload", out var payload)
+                || Get(payload, "type") != "message"
+            )
                 return false;
             var role = Get(payload, "role");
-            if (role is not ("user" or "assistant") || !payload.TryGetProperty("content", out var content)
-                                                    || content.ValueKind != JsonValueKind.Array)
+            if (
+                role is not ("user" or "assistant")
+                || !payload.TryGetProperty("content", out var content)
+                || content.ValueKind != JsonValueKind.Array
+            )
                 return false;
             var texts = new List<string>();
             foreach (var part in content.EnumerateArray())
-                if (Get(part, "type") is "input_text" or "output_text" && Get(part, "text") is { Length: > 0 } text)
+                if (
+                    Get(part, "type") is "input_text" or "output_text"
+                    && Get(part, "text") is { Length: > 0 } text
+                )
                     texts.Add(text);
 
             var body = string.Join("\n\n", texts).Trim();
-            if (body.Length == 0 || ImportedToolRecord(body)) return false;
+            if (body.Length == 0 || ImportedToolRecord(body))
+                return false;
             message = new Chats.Message
             {
-                Role = role, Text = body, Ts = Get(root, "timestamp"), Session = Session, Cwd = Cwd,
-                Uuid = Get(payload, "id") is { Length: > 0 } id ? id : $"{Session}:{number}", Model = ""
+                Role = role,
+                Text = body,
+                Ts = Get(root, "timestamp"),
+                Session = Session,
+                Cwd = Cwd,
+                Uuid = Get(payload, "id") is { Length: > 0 } id ? id : $"{Session}:{number}",
+                Model = "",
             };
             return true;
         }
@@ -104,13 +151,15 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     internal static bool ImportedToolRecord(string body)
     {
         return body.StartsWith("[external_agent_tool_call", StringComparison.Ordinal)
-               || body.StartsWith("[external_agent_tool_result", StringComparison.Ordinal);
+            || body.StartsWith("[external_agent_tool_result", StringComparison.Ordinal);
     }
 
     private static string Get(JsonElement element, string name)
     {
-        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
-                                                         && value.ValueKind == JsonValueKind.String
+        return
+            element.ValueKind == JsonValueKind.Object
+            && element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
     }

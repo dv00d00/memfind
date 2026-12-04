@@ -18,15 +18,24 @@ internal static class RankFusion
     internal readonly record struct Leg(string Model, float Score, int Rank);
 }
 
-internal sealed class RankFusion<TKey, TItem> where TKey : notnull
+internal sealed class RankFusion<TKey, TItem>
+    where TKey : notnull
 {
-    private readonly Dictionary<TKey, (TItem Item, float Score, List<RankFusion.Leg> Legs)> _entries = new();
+    private readonly Dictionary<
+        TKey,
+        (TItem Item, float Score, List<RankFusion.Leg> Legs)
+    > _entries = new();
 
-    public IEnumerable<(TItem Item, float Score, List<RankFusion.Leg> Legs)> Values => _entries.Values;
+    public IEnumerable<(TItem Item, float Score, List<RankFusion.Leg> Legs)> Values =>
+        _entries.Values;
 
     public void Add(TKey key, in TItem item, string model, float score, int rank, float weight)
     {
-        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_entries, key, out var exists);
+        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(
+            _entries,
+            key,
+            out var exists
+        );
         if (!exists)
             entry = (item, 0f, []);
         entry.Legs.Add(new RankFusion.Leg(model, score, rank));

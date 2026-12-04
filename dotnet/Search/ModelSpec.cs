@@ -53,7 +53,7 @@ internal sealed record ModelSpec(
             (
                 "https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/tokenizer.model",
                 "tokenizer.model"
-            )
+            ),
         ],
         0.38
     );
@@ -89,7 +89,7 @@ internal sealed record ModelSpec(
             (
                 "https://huggingface.co/google/embeddinggemma-2/resolve/f9972ac22e696a105c482202646979e33e4b5a1e/tokenizer.model",
                 "tokenizer.model"
-            )
+            ),
         ],
         // The null p99.5 (non-label prompt x memory pairs, 256 replay prompts), as docs/rag.md records; its
         // cosines sit far higher than gemma's.
@@ -98,7 +98,7 @@ internal sealed record ModelSpec(
         [
             "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953",
             "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b",
-            "e594c8a90eb08d8bda498ff4747977dc827ae0c3c56b5c0d41a605a22d02ef03"
+            "e594c8a90eb08d8bda498ff4747977dc827ae0c3c56b5c0d41a605a22d02ef03",
         ]
     );
 

@@ -48,7 +48,9 @@ for (var i = 0; i < args.Length; i++)
             store = Paths.Expand(args[++i]);
             break;
 
-        case "--claude-projects" or "--codex-sessions" or "--codex-memories":
+        case "--claude-projects"
+        or "--codex-sessions"
+        or "--codex-memories":
             var flag = args[i];
             if (i + 1 >= args.Length)
             {
@@ -78,7 +80,8 @@ for (var i = 0; i < args.Length; i++)
             chatsOnly = true;
             break;
 
-        case "--memory-only" or "--memories":
+        case "--memory-only"
+        or "--memories":
             memoryOnly = true;
             break;
 
@@ -95,7 +98,9 @@ for (var i = 0; i < args.Length; i++)
 
         case "--sources":
             sources = 0;
-            foreach (var source in i + 1 < args.Length ? args[++i].Split(',') : Array.Empty<string>())
+            foreach (
+                var source in i + 1 < args.Length ? args[++i].Split(',') : Array.Empty<string>()
+            )
                 if (source.Trim().Equals("claude", StringComparison.OrdinalIgnoreCase))
                 {
                     sources |= TranscriptSources.Claude;
@@ -107,7 +112,8 @@ for (var i = 0; i < args.Length; i++)
                 else
                 {
                     Console.Error.WriteLine(
-                        $"--sources needs a comma-separated list of claude, codex (got '{source}')");
+                        $"--sources needs a comma-separated list of claude, codex (got '{source}')"
+                    );
                     return 2;
                 }
 
@@ -138,9 +144,17 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--recency-boost":
-            if (i + 1 >= args.Length
-                || !double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var boost)
-                || !double.IsFinite(boost) || boost < 0)
+            if (
+                i + 1 >= args.Length
+                || !double.TryParse(
+                    args[++i],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out var boost
+                )
+                || !double.IsFinite(boost)
+                || boost < 0
+            )
             {
                 Console.Error.WriteLine("--recency-boost needs a non-negative number");
                 return 2;
@@ -150,9 +164,17 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--recency-half-life":
-            if (i + 1 >= args.Length
-                || !double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var halfLife)
-                || !double.IsFinite(halfLife) || halfLife <= 0)
+            if (
+                i + 1 >= args.Length
+                || !double.TryParse(
+                    args[++i],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out var halfLife
+                )
+                || !double.IsFinite(halfLife)
+                || halfLife <= 0
+            )
             {
                 Console.Error.WriteLine("--recency-half-life needs a positive number of days");
                 return 2;
@@ -171,7 +193,11 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--idle-minutes":
-            if (i + 1 >= args.Length || !int.TryParse(args[++i], out idleMinutes) || idleMinutes < 1)
+            if (
+                i + 1 >= args.Length
+                || !int.TryParse(args[++i], out idleMinutes)
+                || idleMinutes < 1
+            )
             {
                 Console.Error.WriteLine("--idle-minutes needs a positive integer");
                 return 2;
@@ -233,9 +259,17 @@ for (var i = 0; i < args.Length; i++)
             break;
 
         case "--fts-weight":
-            if (i + 1 >= args.Length
-                || !float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var weight)
-                || !float.IsFinite(weight) || weight < 0)
+            if (
+                i + 1 >= args.Length
+                || !float.TryParse(
+                    args[++i],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out var weight
+                )
+                || !float.IsFinite(weight)
+                || weight < 0
+            )
             {
                 Console.Error.WriteLine("--fts-weight needs a non-negative number");
                 return 2;
@@ -258,8 +292,12 @@ else if (ModelSpec.ByKey(model) is { } picked)
 {
     specs = [picked];
 }
-else if (model.Contains(',') && model.Split(',').Select(ModelSpec.ByKey).ToArray() is var listed
-                             && listed.All(m => m is not null) && listed.Distinct().Count() == listed.Length)
+else if (
+    model.Contains(',')
+    && model.Split(',').Select(ModelSpec.ByKey).ToArray() is var listed
+    && listed.All(m => m is not null)
+    && listed.Distinct().Count() == listed.Length
+)
 {
     // A comma list fuses those models, e.g. --model gemma,gemma2.
     specs = listed!;
@@ -286,14 +324,23 @@ if (words[0] == "backfill-hits")
         return 2;
     }
 
-    var database = words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
+    var database =
+        words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
     return HistoryBackfill.Run(store, database, sources, includeAgents);
 }
 
 if (words.Count == 1 && words[0] == "context-hook")
     // The hook's own default is three hits per source, not the CLI's five.
-    return ContextHook.Run(store, specs, recency,
-        args.Contains("-k") ? k : 3, budgetMs, stdout, hookFts, gpu);
+    return ContextHook.Run(
+        store,
+        specs,
+        recency,
+        args.Contains("-k") ? k : 3,
+        budgetMs,
+        stdout,
+        hookFts,
+        gpu
+    );
 
 if (words.Count == 1 && words[0] == "serve")
 {
@@ -401,14 +448,25 @@ try
 {
     if (docs && (chatsOnly || memoryOnly))
     {
-        Console.Error.WriteLine("--docs/--collection searches documents only; it excludes --chats and --memories");
+        Console.Error.WriteLine(
+            "--docs/--collection searches documents only; it excludes --chats and --memories"
+        );
         return 2;
     }
 
     if (docs)
         // Without --model, documents are searched with every model that has vectors for them.
-        return DocIndex.Search(store, model is null ? DocIndex.Models(store, collection) : specs, query, k, collection,
-            lexical, json, embedders, stdout);
+        return DocIndex.Search(
+            store,
+            model is null ? DocIndex.Models(store, collection) : specs,
+            query,
+            k,
+            collection,
+            lexical,
+            json,
+            embedders,
+            stdout
+        );
     if (chatsOnly)
         return ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
     if (memoryOnly)

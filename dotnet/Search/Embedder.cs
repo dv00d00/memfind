@@ -10,21 +10,30 @@ internal sealed class Embedder : IDisposable
 {
     /// <summary>Sequences per Run on the CPU; MEMFIND_BATCH overrides it and GpuBatchSize.</summary>
     public static readonly int BatchSize =
-        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var batch) && batch > 0 ? batch : 64;
+        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var batch)
+        && batch > 0
+            ? batch
+            : 64;
 
     /// <summary>
     ///     Sequences per Run on CUDA. Measured on an 8 GB RTX 5060, 512-token passages: EmbeddingGemma 2 int8 ran
     ///     at 16.5 passages/s with 64 per batch (device memory overflows into shared memory) and 69 with 16.
     /// </summary>
     public static readonly int GpuBatchSize =
-        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var gpuBatch) && gpuBatch > 0
+        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var gpuBatch)
+        && gpuBatch > 0
             ? gpuBatch
             : 16;
 
     private static int _threads = Math.Max(1, Environment.ProcessorCount / 2);
 
     private static readonly string[] CudaLibraries =
-        ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"];
+    [
+        "cudart64_13.dll",
+        "cublas64_13.dll",
+        "cublasLt64_13.dll",
+        "cufft64_12.dll",
+    ];
 
     // Inputs of other modalities (EmbeddingGemma 2's image/video/audio features), fed as empty tensors.
     private readonly (string Name, int[] Dims)[] _emptyInputs;
@@ -49,11 +58,7 @@ internal sealed class Embedder : IDisposable
             () =>
             {
                 using var stream = File.OpenRead(tokenizerPath);
-                var sentencePiece = SentencePieceTokenizer.Create(
-                    stream,
-                    true,
-                    spec.AddEos
-                );
+                var sentencePiece = SentencePieceTokenizer.Create(stream, true, spec.AddEos);
                 return (text, maxTokens, out charsConsumed) =>
                     sentencePiece.EncodeToIds(text, maxTokens, out _, out charsConsumed);
             },
@@ -66,13 +71,16 @@ internal sealed class Embedder : IDisposable
             throw new InvalidOperationException(
                 "model exposes none of input_ids/attention_mask/token_type_ids"
             );
-        _emptyInputs = session.InputMetadata
-            .Where(input => !wanted.Contains(input.Key))
+        _emptyInputs = session
+            .InputMetadata.Where(input => !wanted.Contains(input.Key))
             .Select(input =>
-                input.Value.ElementDataType == TensorElementType.Float && input.Value.Dimensions.Count(d => d < 0) == 1
+                input.Value.ElementDataType == TensorElementType.Float
+                && input.Value.Dimensions.Count(d => d < 0) == 1
                     ? (input.Key, input.Value.Dimensions.Select(d => Math.Max(d, 0)).ToArray())
                     : throw new InvalidOperationException(
-                        $"model input {input.Key} ({input.Value.ElementDataType} [{string.Join(',', input.Value.Dimensions)}]) is not supported"))
+                        $"model input {input.Key} ({input.Value.ElementDataType} [{string.Join(',', input.Value.Dimensions)}]) is not supported"
+                    )
+            )
             .ToArray();
 
         _outputName = spec.OutputName;
@@ -113,9 +121,15 @@ internal sealed class Embedder : IDisposable
     }
 
     /// <summary>The query vector for <paramref name="spec" />: a precomputed one, else the query session's.</summary>
-    public static float[] QueryVector(Dictionary<ModelSpec, Task<Embedder>> embedders, ModelSpec spec, string query)
+    public static float[] QueryVector(
+        Dictionary<ModelSpec, Task<Embedder>> embedders,
+        ModelSpec spec,
+        string query
+    )
     {
-        return QueryVectors.TryGetValue(spec, out var vector) ? vector : ForQuery(embedders, spec).EmbedQuery(query);
+        return QueryVectors.TryGetValue(spec, out var vector)
+            ? vector
+            : ForQuery(embedders, spec).EmbedQuery(query);
     }
 
     /// <summary>The query session for <paramref name="spec" />: the preloaded one, else loaded now.</summary>
@@ -137,9 +151,7 @@ internal sealed class Embedder : IDisposable
             {
                 loading.GetAwaiter().GetResult().Dispose();
             }
-            catch (Exception) when (loading.IsFaulted)
-            {
-            }
+            catch (Exception) when (loading.IsFaulted) { }
     }
 
     public static Embedder Load(ModelSpec spec, bool gpu = false, bool query = false)
@@ -180,7 +192,10 @@ internal sealed class Embedder : IDisposable
             new InferenceSession(model, options),
             threads,
             Path.Combine(dir, spec.TokenizerFile)
-        ) { _batch = cuda ? GpuBatchSize : BatchSize };
+        )
+        {
+            _batch = cuda ? GpuBatchSize : BatchSize,
+        };
     }
 
     [DllImport("onnxruntime")]
@@ -217,7 +232,7 @@ internal sealed class Embedder : IDisposable
                     "memfind",
                     "cudnn"
                 ),
-                @"C:\Tools"
+                @"C:\Tools",
             ]
         );
 
@@ -228,15 +243,17 @@ internal sealed class Embedder : IDisposable
         );
 
         // What onnxruntime_providers_cuda.dll (ORT 1.30, CUDA 13) imports; one missing fails the provider.
-        var missing = CudaLibraries.Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll))).ToList();
+        var missing = CudaLibraries
+            .Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll)))
+            .ToList();
         if (cudnn is null)
             missing.Add("cudnn64_9.dll");
         if (cudnn is null || cuda is null || missing.Count > 0)
         {
             Console.Error.WriteLine(
                 $"WARNING: --gpu asked for, but CUDA is unavailable: {string.Join(", ", missing)} not found "
-                + $"(searched %MEMFIND_CUDA%, CUDA toolkit {cuda ?? "(none)"}; %MEMFIND_CUDNN%, "
-                + $"%LOCALAPPDATA%\\memfind\\cudnn, C:\\Tools). Embedding on the CPU."
+                    + $"(searched %MEMFIND_CUDA%, CUDA toolkit {cuda ?? "(none)"}; %MEMFIND_CUDNN%, "
+                    + $"%LOCALAPPDATA%\\memfind\\cudnn, C:\\Tools). Embedding on the CPU."
             );
             return false;
         }
@@ -256,7 +273,8 @@ internal sealed class Embedder : IDisposable
         catch (Exception e)
         {
             Console.Error.WriteLine(
-                $"WARNING: --gpu asked for, but the CUDA provider did not load ({e.GetType().Name}: {e.Message}). Embedding on the CPU.");
+                $"WARNING: --gpu asked for, but the CUDA provider did not load ({e.GetType().Name}: {e.Message}). Embedding on the CPU."
+            );
             return false;
         }
     }
@@ -342,7 +360,8 @@ internal sealed class Embedder : IDisposable
             {
                 File.Delete(tmp);
                 throw new InvalidDataException(
-                    $"{Path.GetFileName(path)} from {url} has SHA-256 {actual}, expected {sha256}");
+                    $"{Path.GetFileName(path)} from {url} has SHA-256 {actual}, expected {sha256}"
+                );
             }
         }
 
@@ -472,7 +491,12 @@ internal sealed class Embedder : IDisposable
         }
 
         foreach (var (name, empty) in _emptyInputs)
-            inputs.Add(NamedOnnxValue.CreateFromTensor(name, new DenseTensor<float>(Array.Empty<float>(), empty)));
+            inputs.Add(
+                NamedOnnxValue.CreateFromTensor(
+                    name,
+                    new DenseTensor<float>(Array.Empty<float>(), empty)
+                )
+            );
 
         using var results = session.Run(inputs, new[] { _outputName });
         var tensor = results.First().AsTensor<float>();

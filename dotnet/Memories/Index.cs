@@ -54,7 +54,7 @@ internal static class Index
                 Theme = doc.Theme,
                 Title = doc.Title,
                 Description = doc.Description,
-                TextHash = hash
+                TextHash = hash,
             };
 
             if (reusable is not null && reusable.TryGetValue((doc.File, hash), out var reused))
@@ -78,12 +78,18 @@ internal static class Index
                 items[i].Vec = embedder.EmbedDocument(text);
                 characters += text.Length;
                 embedded++;
-                if (embed.Elapsed - reportedAt >= TimeSpan.FromSeconds(10) || embedded == pending.Count)
+                if (
+                    embed.Elapsed - reportedAt >= TimeSpan.FromSeconds(10)
+                    || embedded == pending.Count
+                )
                 {
-                    var rate = (characters - reportedCharacters) /
-                               Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
-                    Console.Error.WriteLine($"  memories: embedded {embedded} / {pending.Count}, {rate:F0} chars/s "
-                                            + $"(average {characters / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})");
+                    var rate =
+                        (characters - reportedCharacters)
+                        / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
+                    Console.Error.WriteLine(
+                        $"  memories: embedded {embedded} / {pending.Count}, {rate:F0} chars/s "
+                            + $"(average {characters / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
+                    );
                     reportedAt = embed.Elapsed;
                     reportedCharacters = characters;
                 }
@@ -106,7 +112,7 @@ internal static class Index
             Model = spec.Name,
             Dim = spec.Dim,
             BuiltAt = DateTime.UtcNow.ToString("o"),
-            Items = items
+            Items = items,
         };
 
         var tmp = path + ".tmp";
@@ -225,8 +231,17 @@ internal static class Index
         {
             foreach (var (item, score, legs) in hits)
             {
-                var hit = new MemoryHit("memory", Math.Round(score, 4), item.File, item.Line, item.Timestamp,
-                    item.Theme, item.Title, item.Description, HitLeg.From(legs));
+                var hit = new MemoryHit(
+                    "memory",
+                    Math.Round(score, 4),
+                    item.File,
+                    item.Line,
+                    item.Timestamp,
+                    item.Theme,
+                    item.Title,
+                    item.Description,
+                    HitLeg.From(legs)
+                );
                 JsonSerializer.Serialize(stdout, hit, Ctx.Default.MemoryHit);
                 stdout.WriteByte((byte)'\n');
             }
@@ -241,7 +256,7 @@ internal static class Index
         {
             Console.WriteLine(
                 $"{score:F3}  memory  {item.Theme.PadRight(themeWidth)}   {item.File.PadRight(fileWidth)}{(item.Line > 0 ? $":{item.Line}" : "")}   {item.Title}"
-                + (legs is null ? "" : $"   [{RankFusion.Describe(legs)}]")
+                    + (legs is null ? "" : $"   [{RankFusion.Describe(legs)}]")
             );
             Console.WriteLine($"       {Truncate(item.Description, 160)}");
         }
@@ -265,7 +280,8 @@ internal static class Index
         var text = lexical ? MemoryTextIndex.Search(root, query, 3 * k) : [];
         if (specs.Length == 1 && text.Count == 0)
             return Rank(root, specs[0], query, k, embedders)
-                ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null)).ToList();
+                ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null))
+                .ToList();
 
         var fused = new RankFusion<(string File, int Line, string Hash), IndexItem>();
         var legs = 0;

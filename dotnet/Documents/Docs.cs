@@ -51,7 +51,14 @@ internal static partial class Docs
                 return;
             var body = string.Join('\n', units.Select(u => u.Text)).Trim();
             if (body.Any(char.IsLetterOrDigit))
-                passages.Add(new DocPassage(units.Min(u => u.From) + 1, units.Max(u => u.To) + 1, heading, body));
+                passages.Add(
+                    new DocPassage(
+                        units.Min(u => u.From) + 1,
+                        units.Max(u => u.To) + 1,
+                        heading,
+                        body
+                    )
+                );
             units.Clear();
             length = 0;
         }
@@ -102,12 +109,17 @@ internal static partial class Docs
                 continue;
             }
 
-            if (trimmed.StartsWith("```", StringComparison.Ordinal) ||
-                trimmed.StartsWith("~~~", StringComparison.Ordinal))
+            if (
+                trimmed.StartsWith("```", StringComparison.Ordinal)
+                || trimmed.StartsWith("~~~", StringComparison.Ordinal)
+            )
             {
                 var fence = trimmed[..3];
                 var end = i + 1;
-                while (end < lines.Length && !lines[end].TrimStart().StartsWith(fence, StringComparison.Ordinal))
+                while (
+                    end < lines.Length
+                    && !lines[end].TrimStart().StartsWith(fence, StringComparison.Ordinal)
+                )
                     end++;
                 end = Math.Min(end, lines.Length - 1);
                 yield return new Block(Kind.Code, i, end);
@@ -118,7 +130,13 @@ internal static partial class Docs
             var h = HeadingRe().Match(line);
             if (h.Success)
             {
-                yield return new Block(Kind.Heading, i, i, h.Groups[1].Length, CleanHeading(h.Groups[2].Value));
+                yield return new Block(
+                    Kind.Heading,
+                    i,
+                    i,
+                    h.Groups[1].Length,
+                    CleanHeading(h.Groups[2].Value)
+                );
                 i++;
                 continue;
             }
@@ -155,9 +173,14 @@ internal static partial class Docs
             {
                 var next = lines[stop + 1];
                 var t = next.TrimStart();
-                if (t.Length == 0 || t.StartsWith('|') || t.StartsWith("```", StringComparison.Ordinal)
-                    || t.StartsWith("~~~", StringComparison.Ordinal) || HeadingRe().IsMatch(next)
-                    || next.Contains("<table", StringComparison.OrdinalIgnoreCase))
+                if (
+                    t.Length == 0
+                    || t.StartsWith('|')
+                    || t.StartsWith("```", StringComparison.Ordinal)
+                    || t.StartsWith("~~~", StringComparison.Ordinal)
+                    || HeadingRe().IsMatch(next)
+                    || next.Contains("<table", StringComparison.OrdinalIgnoreCase)
+                )
                     break;
                 stop++;
             }
@@ -206,7 +229,10 @@ internal static partial class Docs
                 {
                     // No header: the opening tags up to the first row are dropped from every piece.
                     head = block.From;
-                    while (head < block.To && !lines[head].Contains("<tr", StringComparison.OrdinalIgnoreCase))
+                    while (
+                        head < block.To
+                        && !lines[head].Contains("<tr", StringComparison.OrdinalIgnoreCase)
+                    )
                         head++;
                     header = (block.From, head - 1);
                     head--;
@@ -218,7 +244,10 @@ internal static partial class Docs
 
                 var from = head + 1;
                 for (var i = from; i <= block.To; i++)
-                    if (lines[i].Contains("</tr>", StringComparison.OrdinalIgnoreCase) || i == block.To)
+                    if (
+                        lines[i].Contains("</tr>", StringComparison.OrdinalIgnoreCase)
+                        || i == block.To
+                    )
                     {
                         rows.Add((from, i));
                         from = i + 1;
@@ -289,9 +318,11 @@ internal static partial class Docs
     private static int Count(string line, string tag)
     {
         var n = 0;
-        for (var at = line.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
-             at >= 0;
-             at = line.IndexOf(tag, at + tag.Length, StringComparison.OrdinalIgnoreCase))
+        for (
+            var at = line.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            at >= 0;
+            at = line.IndexOf(tag, at + tag.Length, StringComparison.OrdinalIgnoreCase)
+        )
             n++;
         return n;
     }
@@ -313,7 +344,10 @@ internal static partial class Docs
         {
             var line = SpaceRe().Replace(rawLine, " ").Trim();
             line = HeadingMarkRe().Replace(line, "");
-            if (SeparatorRe().IsMatch(line) || (line.Trim('|', ' ').Length == 0 && line.Contains('|')))
+            if (
+                SeparatorRe().IsMatch(line)
+                || (line.Trim('|', ' ').Length == 0 && line.Contains('|'))
+            )
                 continue;
             if (line.Length == 0)
             {
@@ -356,7 +390,10 @@ internal static partial class Docs
     [GeneratedRegex(@"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")]
     private static partial Regex SeparatorRe();
 
-    [GeneratedRegex(@"<br\s*/?>|</p>|</tr>|</li>|</h[1-6]>|</blockquote>|</div>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(
+        @"<br\s*/?>|</p>|</tr>|</li>|</h[1-6]>|</blockquote>|</div>",
+        RegexOptions.IgnoreCase
+    )]
     private static partial Regex BreakRe();
 
     [GeneratedRegex(@"</t[dh]>", RegexOptions.IgnoreCase)]
@@ -383,10 +420,16 @@ internal static partial class Docs
         Code,
         PipeTable,
         HtmlTable,
-        Heading
+        Heading,
     }
 
-    private readonly record struct Block(Kind Kind, int From, int To, int Level = 0, string Title = "");
+    private readonly record struct Block(
+        Kind Kind,
+        int From,
+        int To,
+        int Level = 0,
+        string Title = ""
+    );
 
     private readonly record struct Unit(int From, int To, string Text);
 }

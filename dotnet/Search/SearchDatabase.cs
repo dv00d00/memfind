@@ -16,11 +16,76 @@ internal static class SearchDatabase
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
-        "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how", "i", "if",
-        "in", "into", "is", "it", "its", "me", "my", "of", "on", "or", "so", "that", "the", "their", "them",
-        "then", "there", "these", "this", "to", "was", "we", "what", "when", "where", "which", "who", "why",
-        "will", "with", "you", "your", "our", "us", "should", "would", "could", "has", "have", "had", "been",
-        "being", "were", "not", "no", "any", "all", "about", "after", "before", "than", "too", "very", "just"
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "can",
+        "do",
+        "does",
+        "for",
+        "from",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "me",
+        "my",
+        "of",
+        "on",
+        "or",
+        "so",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "this",
+        "to",
+        "was",
+        "we",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "you",
+        "your",
+        "our",
+        "us",
+        "should",
+        "would",
+        "could",
+        "has",
+        "have",
+        "had",
+        "been",
+        "being",
+        "were",
+        "not",
+        "no",
+        "any",
+        "all",
+        "about",
+        "after",
+        "before",
+        "than",
+        "too",
+        "very",
+        "just",
     };
 
     public static string PathFor(string root)
@@ -43,14 +108,16 @@ internal static class SearchDatabase
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, ".gitignore"), "*\n");
         }
 
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            // Readers open read-write too: a WAL reader may have to create the -shm index file.
-            Mode = write ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
-            Pooling = false,
-            DefaultTimeout = 30
-        }.ToString());
+        var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                // Readers open read-write too: a WAL reader may have to create the -shm index file.
+                Mode = write ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
+                Pooling = false,
+                DefaultTimeout = 30,
+            }.ToString()
+        );
         try
         {
             connection.Open();
@@ -79,7 +146,9 @@ internal static class SearchDatabase
         var version = SqliteSchema.ReadVersion(db, SchemaVersion);
         if (version > 0 && version < SchemaVersion)
         {
-            Console.Error.WriteLine($"Rebuilding search index schema {version} for schema {SchemaVersion}.");
+            Console.Error.WriteLine(
+                $"Rebuilding search index schema {version} for schema {SchemaVersion}."
+            );
             SqliteSchema.Apply(db, "search-v2-rebuild");
         }
 
@@ -91,7 +160,8 @@ internal static class SearchDatabase
     /// <summary>Whether this database has every table the search needs (an older or foreign file has not).</summary>
     public static bool Ready(SqliteConnection c)
     {
-        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"), CultureInfo.InvariantCulture) == SchemaVersion;
+        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"), CultureInfo.InvariantCulture)
+            == SchemaVersion;
     }
 
     /// <summary>

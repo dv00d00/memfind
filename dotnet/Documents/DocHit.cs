@@ -10,37 +10,31 @@ namespace MemFind.Documents;
 internal sealed record DocHit(
     [property: JsonPropertyName("source")] string Source,
     [property: JsonPropertyName("score")] double Score,
-    [property: JsonPropertyName("collection")]
-    string Collection,
+    [property: JsonPropertyName("collection")] string Collection,
     [property: JsonPropertyName("file")] string File,
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("line")] int Line,
-    [property: JsonPropertyName("lineFrom")]
-    int LineFrom,
+    [property: JsonPropertyName("lineFrom")] int LineFrom,
     [property: JsonPropertyName("lineTo")] int LineTo,
-    [property: JsonPropertyName("heading")]
-    string Heading,
+    [property: JsonPropertyName("heading")] string Heading,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("publisher")]
-    string Publisher,
-    [property: JsonPropertyName("source_url")]
-    string SourceUrl,
-    [property: JsonPropertyName("captured")]
-    string Captured,
+    [property: JsonPropertyName("publisher")] string Publisher,
+    [property: JsonPropertyName("source_url")] string SourceUrl,
+    [property: JsonPropertyName("captured")] string Captured,
     [property: JsonPropertyName("last_updated")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? LastUpdated,
+        string? LastUpdated,
     [property: JsonPropertyName("source_page")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? SourcePage,
+        string? SourcePage,
     [property: JsonPropertyName("source_file")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? SourceFile,
+        string? SourceFile,
     [property: JsonPropertyName("topic")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Topic,
+        string? Topic,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("models")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    List<HitLeg>? Models
+        List<HitLeg>? Models
 );

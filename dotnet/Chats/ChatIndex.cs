@@ -40,7 +40,7 @@ internal static class ChatIndex
         if (!File.Exists(path))
             return new ChatState();
         return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.ChatState)
-               ?? new ChatState();
+            ?? new ChatState();
     }
 
     public static int Build(
@@ -82,7 +82,7 @@ internal static class ChatIndex
         {
             Console.Error.WriteLine(
                 $"chats index was built with model={state.Model} includeAgents={state.IncludeAgents} "
-                + $"sources={state.Sources} metaVersion={state.MetaVersion} — rebuilding"
+                    + $"sources={state.Sources} metaVersion={state.MetaVersion} — rebuilding"
             );
             rebuild = true;
             state = new ChatState();
@@ -104,10 +104,12 @@ internal static class ChatIndex
         }
 
         var total = Stopwatch.StartNew();
-        var files = roots.SelectMany(path => Chats.Discover(path, includeAgents))
+        var files = roots
+            .SelectMany(path => Chats.Discover(path, includeAgents))
             .Distinct(Paths.Comparer)
             .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
-            .OrderBy(path => path, Paths.Comparer).ToList();
+            .OrderBy(path => path, Paths.Comparer)
+            .ToList();
 
         var known = new Dictionary<string, List<ChatFileState>>(Paths.Comparer);
         foreach (var record in state.Files)
@@ -125,7 +127,7 @@ internal static class ChatIndex
                 long FromLine,
                 long Length,
                 string LastWrite
-                )>();
+            )>();
         var present = new HashSet<string>(Paths.Comparer);
         var dropped = new HashSet<string>(Paths.Comparer);
         var skipped = 0;
@@ -212,11 +214,13 @@ internal static class ChatIndex
                     new ChatFileState
                     {
                         Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path) ? work[i].Length : result.Consumed,
+                        Length = Transcript.IsCompressed(work[i].Path)
+                            ? work[i].Length
+                            : result.Consumed,
                         Lines = work[i].FromLine + result.Lines,
                         LastWriteUtc = work[i].LastWrite,
                         ItemsFrom = next,
-                        ItemsCount = result.Items.Count
+                        ItemsCount = result.Items.Count,
                     }
                 );
                 next += result.Items.Count;
@@ -228,11 +232,13 @@ internal static class ChatIndex
                     new ChatFileState
                     {
                         Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path) ? work[i].Length : result.Consumed,
+                        Length = Transcript.IsCompressed(work[i].Path)
+                            ? work[i].Length
+                            : result.Consumed,
                         Lines = work[i].FromLine + result.Lines,
                         LastWriteUtc = work[i].LastWrite,
                         ItemsFrom = next,
-                        ItemsCount = 0
+                        ItemsCount = 0,
                     }
                 );
             }
@@ -243,7 +249,7 @@ internal static class ChatIndex
 
         Console.Error.WriteLine(
             $"read {work.Count} file(s) ({skipped} unchanged), {lines} lines, kept {items.Count} items "
-            + $"(user {users}, assistant {assistants}) — parse+tokenize {parse.Elapsed.TotalSeconds:F1} s"
+                + $"(user {users}, assistant {assistants}) — parse+tokenize {parse.Elapsed.TotalSeconds:F1} s"
         );
 
         if (items.Count > 0)
@@ -264,13 +270,14 @@ internal static class ChatIndex
                 {
                     if (embed.Elapsed - reportedAt < TimeSpan.FromSeconds(10) && done < items.Count)
                         return;
-                    var rate = (chars - reportedCharacters) /
-                               Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
+                    var rate =
+                        (chars - reportedCharacters)
+                        / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
                     reportedAt = embed.Elapsed;
                     reportedCharacters = chars;
                     Console.Error.WriteLine(
                         $"  embedded {done} / {items.Count} in {embed.Elapsed.TotalSeconds:F0} s, "
-                        + $"{rate:F0} chars/s (average {chars / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
+                            + $"{rate:F0} chars/s (average {chars / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
                     );
                 },
                 characters
@@ -279,9 +286,9 @@ internal static class ChatIndex
 
             Console.Error.WriteLine(
                 $"embedded {items.Count} items in {embed.Elapsed.TotalSeconds:F1} s "
-                + $"({items.Count / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} items/s, "
-                + $"{characters.Sum(c => (long)c) / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} chars/s, "
-                + $"1 session x {embedder.IntraOpThreads} intra-op threads)"
+                    + $"({items.Count / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} items/s, "
+                    + $"{characters.Sum(c => (long)c) / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0} chars/s, "
+                    + $"1 session x {embedder.IntraOpThreads} intra-op threads)"
             );
 
             AppendVectors(VecPath(root, spec), vectors);
@@ -296,9 +303,9 @@ internal static class ChatIndex
         total.Stop();
         Console.Error.WriteLine(
             $"chats: {next} items, {state.Files.Count} file record(s), "
-            + $"{Size(VecPath(root, spec)) / 1048576} MB vectors, "
-            + $"{Size(MetaPath(root, spec)) / 1048576} MB metadata "
-            + $"in {total.Elapsed.TotalSeconds:F1} s"
+                + $"{Size(VecPath(root, spec)) / 1048576} MB vectors, "
+                + $"{Size(MetaPath(root, spec)) / 1048576} MB metadata "
+                + $"in {total.Elapsed.TotalSeconds:F1} s"
         );
 
         return 0;
@@ -506,7 +513,9 @@ internal static class ChatIndex
         var vec = VecPath(root, spec);
         if (!File.Exists(vec) || new FileInfo(vec).Length == 0)
         {
-            Console.Error.WriteLine($"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only");
+            Console.Error.WriteLine(
+                $"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only"
+            );
             return null;
         }
 
@@ -543,10 +552,7 @@ internal static class ChatIndex
             {
                 for (var i = 0; i < count; i++)
                 {
-                    var row = new ReadOnlySpan<float>(
-                        pointer + (long)i * vectorBytes,
-                        loaded.Dim
-                    );
+                    var row = new ReadOnlySpan<float>(pointer + (long)i * vectorBytes, loaded.Dim);
                     heap.Add(TensorPrimitives.Dot(q.AsSpan(), row), i);
                 }
             }
@@ -587,14 +593,39 @@ internal static class ChatIndex
         return rows;
     }
 
-    internal static Row MakeRow(string source, float score, string file, long line, string uuid, int chunk,
-        string session, string cwd, string role, string ts, string text)
+    internal static Row MakeRow(
+        string source,
+        float score,
+        string file,
+        long line,
+        string uuid,
+        int chunk,
+        string session,
+        string cwd,
+        string role,
+        string ts,
+        string text
+    )
     {
         var time = DateTimeOffset.TryParse(ts, out var parsed)
             ? parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
             : ts;
-        return new Row(source, score, file, line, uuid, chunk, session, cwd, role, ts,
-            Path.GetFileName(cwd), session.Length >= 8 ? session[..8] : session, time, text);
+        return new Row(
+            source,
+            score,
+            file,
+            line,
+            uuid,
+            chunk,
+            session,
+            cwd,
+            role,
+            ts,
+            Path.GetFileName(cwd),
+            session.Length >= 8 ? session[..8] : session,
+            time,
+            text
+        );
     }
 
     public static int Search(
@@ -616,8 +647,20 @@ internal static class ChatIndex
         {
             foreach (var (row, score, legs) in hits)
             {
-                var hit = new ChatHit(row.Source, Math.Round(score, 4), row.Path, row.Line, row.Uuid, row.Chunk,
-                    row.Session, row.Cwd, row.Role, row.Ts, row.Text, HitLeg.From(legs));
+                var hit = new ChatHit(
+                    row.Source,
+                    Math.Round(score, 4),
+                    row.Path,
+                    row.Line,
+                    row.Uuid,
+                    row.Chunk,
+                    row.Session,
+                    row.Cwd,
+                    row.Role,
+                    row.Ts,
+                    row.Text,
+                    HitLeg.From(legs)
+                );
                 JsonSerializer.Serialize(stdout, hit, Ctx.Default.ChatHit);
                 stdout.WriteByte((byte)'\n');
             }
@@ -646,7 +689,8 @@ internal static class ChatIndex
         var text = lexical ? ChatTextIndex.Search(root, query, 3 * k) : [];
         if (specs.Length == 1 && text.Count == 0)
             return Rows(root, specs[0], query, k, embedders)
-                ?.Select(r => (r, r.Score, (List<RankFusion.Leg>?)null)).ToList();
+                ?.Select(r => (r, r.Score, (List<RankFusion.Leg>?)null))
+                .ToList();
 
         var fused = new RankFusion<(string Path, long Line, int Chunk), Row>();
         var legs = 0;
@@ -693,8 +737,8 @@ internal static class ChatIndex
         foreach (var (row, score, legs) in hits)
         {
             Console.WriteLine(
-                $"{score:F3}  {row.Source,-6}  {row.Time}  {row.Role.PadRight(roleWidth)}   {row.Slug.PadRight(slugWidth)}   {row.ShortSession}"
-                + (legs is null ? "" : $"   [{RankFusion.Describe(legs)}]")
+                $"{score:F3}  {row.Source, -6}  {row.Time}  {row.Role.PadRight(roleWidth)}   {row.Slug.PadRight(slugWidth)}   {row.ShortSession}"
+                    + (legs is null ? "" : $"   [{RankFusion.Describe(legs)}]")
             );
             Console.WriteLine($"       {row.Path}:{row.Line}");
             Console.WriteLine($"       {Truncate(row.Text, 160)}");
@@ -708,7 +752,8 @@ internal static class ChatIndex
 
     private static long GetNumber(JsonElement element, string name)
     {
-        return element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
+        return
+            element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
             ? value.GetInt64()
             : 0;
     }
