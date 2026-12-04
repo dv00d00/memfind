@@ -205,6 +205,7 @@ try
     MetadataContracts(root);
     TranscriptContracts();
     HitStorageContracts(root);
+    SchemaContracts.Run(root);
     HistoryContracts(root);
 
     // Store descriptions print whole, so long ones are what the character budget has to drop.
@@ -319,7 +320,8 @@ try
         Check(DocIndex.Collections(docsRoot, "spec").Single().Passages == 0, "a deleted file leaves the index");
         Check(DocIndex.Remove(docsRoot, "spec") == 0 && DocIndex.Collections(docsRoot, null).Count == 0, "collection remove");
     }
-    Console.WriteLine("PASS: hook format, gates, recency, metadata-only migration, transcript filtering, store locks, context budgets, offline preflight and deadline exit, documents and full text");
+    RetrievalContracts.Run(root);
+    Console.WriteLine("PASS: hook format, gates, recency, metadata-only migration, transcript filtering, store locks, context budgets, offline preflight and deadline exit, documents, full text and retrieval ranking");
 }
 finally
 {

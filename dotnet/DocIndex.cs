@@ -437,18 +437,15 @@ internal static class DocIndex
         if (legs.Count == 1)
             return legs[0].Ranked.Take(k).Select(r => new Hit(r.Id, r.Score, null)).ToList();
 
-        var fused = new Dictionary<long, (float Score, List<Index.Leg> Legs)>();
+        var fused = new RankFusion<long, long>();
         foreach (var (name, weight, ranked) in legs)
             for (var rank = 1; rank <= ranked.Count; rank++)
             {
                 var (id, score) = ranked[rank - 1];
-                if (!fused.TryGetValue(id, out var entry))
-                    entry = (0f, []);
-                entry.Legs.Add(new Index.Leg(name, score, rank));
-                fused[id] = (entry.Score + weight / (Index.RrfK + rank), entry.Legs);
+                fused.Add(id, id, name, score, rank, weight);
             }
-        return fused.OrderByDescending(h => h.Value.Score).ThenBy(h => h.Key).Take(k)
-            .Select(h => new Hit(h.Key, h.Value.Score, h.Value.Legs)).ToList();
+        return fused.Values.OrderByDescending(h => h.Score).ThenBy(h => h.Item).Take(k)
+            .Select(h => new Hit(h.Item, h.Score, h.Legs)).ToList();
     }
 
     /// <summary>Cosine top n over the model's passage vectors, read straight from SQLite's page cache.</summary>

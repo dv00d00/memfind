@@ -7,6 +7,6 @@
     <AssemblyName>MemFind.HookContracts</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../memfind.csproj" />
+    <ProjectReference Include="../../dotnet/memfind.csproj" />
   </ItemGroup>
 </Project>

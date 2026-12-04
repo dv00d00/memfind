@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="dotnet/memfind.csproj" />
+  <Project Path="tests/HookContracts/HookContracts.csproj" />
+</Solution>

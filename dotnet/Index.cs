@@ -309,7 +309,7 @@ internal static class Index
             return Rank(root, specs[0], query, k, embedders)
                 ?.Select(h => (h.Item, h.Score, (List<Leg>?)null)).ToList();
 
-        var fused = new Dictionary<(string File, int Line, string Hash), (IndexItem Item, float Score, List<Leg> Legs)>();
+        var fused = new RankFusion<(string File, int Line, string Hash), IndexItem>();
         var legs = 0;
 
         foreach (var spec in specs)
@@ -323,10 +323,7 @@ internal static class Index
             {
                 var (item, score) = hits[rank - 1];
                 var key = (item.File, item.Line, item.TextHash);
-                if (!fused.TryGetValue(key, out var entry))
-                    entry = (item, 0f, []);
-                entry.Legs.Add(new Leg(spec.Key, score, rank));
-                fused[key] = (entry.Item, entry.Score + 1f / (RrfK + rank), entry.Legs);
+                fused.Add(key, item, spec.Key, score, rank, 1f);
             }
         }
 
@@ -346,10 +343,7 @@ internal static class Index
                 if (!items.TryGetValue((file, line), out var item))
                     continue;
                 var key = (item.File, item.Line, item.TextHash);
-                if (!fused.TryGetValue(key, out var entry))
-                    entry = (item, 0f, []);
-                entry.Legs.Add(new Leg("fts", score, rank));
-                fused[key] = (entry.Item, entry.Score + LexicalWeight / (RrfK + rank), entry.Legs);
+                fused.Add(key, item, "fts", score, rank, LexicalWeight);
             }
         }
 

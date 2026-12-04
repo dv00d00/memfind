@@ -673,10 +673,7 @@ internal static class ChatIndex
             return Rows(root, specs[0], query, k, embedders)
                 ?.Select(r => (r, r.Score, (List<Index.Leg>?)null)).ToList();
 
-        var fused = new Dictionary<
-            (string Path, long Line, int Chunk),
-            (Row Row, float Score, List<Index.Leg> Legs)
-        >();
+        var fused = new RankFusion<(string Path, long Line, int Chunk), Row>();
         var legs = 0;
 
         foreach (var spec in specs)
@@ -690,10 +687,7 @@ internal static class ChatIndex
             {
                 var row = rows[rank - 1];
                 var key = (row.Path, row.Line, row.Chunk);
-                if (!fused.TryGetValue(key, out var entry))
-                    entry = (row, 0f, []);
-                entry.Legs.Add(new Index.Leg(spec.Key, row.Score, rank));
-                fused[key] = (entry.Row, entry.Score + 1f / (Index.RrfK + rank), entry.Legs);
+                fused.Add(key, row, spec.Key, row.Score, rank, 1f);
             }
         }
 
@@ -704,18 +698,15 @@ internal static class ChatIndex
         {
             var row = text[rank - 1];
             var key = (row.Path, row.Line, row.Chunk);
-            if (!fused.TryGetValue(key, out var entry))
-                entry = (row, 0f, []);
-            entry.Legs.Add(new Index.Leg("fts", row.Score, rank));
-            fused[key] = (entry.Row, entry.Score + Index.LexicalWeight / (Index.RrfK + rank), entry.Legs);
+            fused.Add(key, row, "fts", row.Score, rank, Index.LexicalWeight);
         }
 
         return fused
             .Values.OrderByDescending(h => h.Score)
-            .ThenBy(h => h.Row.Path, StringComparer.Ordinal)
-            .ThenBy(h => h.Row.Line)
+            .ThenBy(h => h.Item.Path, StringComparer.Ordinal)
+            .ThenBy(h => h.Item.Line)
             .Take(k)
-            .Select(h => (h.Row, h.Score, (List<Index.Leg>?)h.Legs))
+            .Select(h => (h.Item, h.Score, (List<Index.Leg>?)h.Legs))
             .ToList();
     }
 

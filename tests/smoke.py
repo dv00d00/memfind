@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-APP = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else ["dotnet", str(REPO / "bin/Release/net10.0/memfind.dll")]
+APP = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else ["dotnet", str(REPO / "dotnet/bin/Release/net10.0/memfind.dll")]
 
 with tempfile.TemporaryDirectory(prefix="memfind-smoke-") as directory:
     root = Path(directory)

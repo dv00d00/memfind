@@ -72,7 +72,6 @@ internal static class TextIndex
         var sw = Stopwatch.StartNew();
         using var c = Db.Open(root, write: true);
         var setting = $"agents={includeAgents};sources={(int)sources}";
-        Db.Exec(c, "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
         if (rebuild || (Db.Scalar(c, "SELECT value FROM settings WHERE key = 'chats'") as string ?? setting) != setting)
         {
             using var clear = c.BeginTransaction();

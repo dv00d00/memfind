@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-app = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else ["dotnet", str(REPO / "bin/Release/net10.0/memfind.dll")]
+app = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else ["dotnet", str(REPO / "dotnet/bin/Release/net10.0/memfind.dll")]
 with tempfile.TemporaryDirectory(prefix="memfind-models-") as directory:
     store = Path(directory)
     (store / ".memfind").mkdir()

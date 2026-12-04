@@ -5,6 +5,9 @@ One NativeAOT executable, no service, no server. Embeddings run locally; model w
 
 ## Run locally
 
+The .NET CLI lives in `dotnet/`. The sibling `rust/` project is an experimental query client for older BGE indexes.
+Open `memfind.slnx` in Rider to work on the .NET CLI and its contract tests.
+
 Requires the .NET 10 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
 Windows and Linux retain the GPU package (CPU inference also works with it).
 Intel macOS selects ONNX Runtime 1.23.2 because the newer packages no longer contain
@@ -12,9 +15,9 @@ Intel macOS selects ONNX Runtime 1.23.2 because the newer packages no longer con
 
 ```sh
 dotnet build -c Release
-dotnet run -c Release --no-build -- index
-dotnet run -c Release --no-build -- "what did we decide about deployment"
-dotnet run -c Release --no-build -- stats --json
+dotnet run --project dotnet -c Release --no-build -- index
+dotnet run --project dotnet -c Release --no-build -- "what did we decide about deployment"
+dotnet run --project dotnet -c Release --no-build -- stats --json
 python3 tests/smoke.py
 # Or test a published executable: python3 tests/smoke.py path/to/publish/memfind
 # Two-model regression (downloads Gemma 2 too): python3 tests/models.py path/to/publish/memfind
@@ -24,7 +27,11 @@ The smoke check creates isolated Claude/Codex/memory fixtures and runs real gemm
 search, show, incremental updates, agent filtering, deletions and memory edits. It needs the
 first-use model download, and does not index or change your real histories.
 
-To publish a native executable for the current platform: `dotnet publish -c Release`.
+Publish the native executable with `dotnet publish dotnet/memfind.csproj -c Release`.
+
+## SQLite schema changes
+
+The CLI embeds the SQL files in `dotnet/Sql/`. `SqliteSchema` checks SQLite's `user_version` and applies the relevant scripts in one transaction. `hits.db` holds observed displays and opens, so upgrades preserve existing rows. `memfind.db` holds the search index, which the indexer can rebuild from its sources when its schema changes. Both upgrade paths refuse a newer schema version.
 
 ## Source paths
 
