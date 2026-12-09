@@ -32,8 +32,45 @@ internal static class SqliteVectors
             "SELECT vector_init($table, $column, $options)",
             ("$table", table),
             ("$column", column),
-            ("$options", $"type=FLOAT32,dimension={dimensions},distance=COSINE,normalized=1")
+            ("$options", $"type=INT8,dimension={dimensions},distance=COSINE")
         );
+    }
+
+    /// <summary>The stored and query form of a vector: int8 scaled by its own max |x| / 127, no scale kept (cosine ignores it).</summary>
+    public static byte[] Quantize(ReadOnlySpan<float> vector)
+    {
+        var bytes = new byte[vector.Length];
+        Quantize(vector, bytes);
+        return bytes;
+    }
+
+    public static void Quantize(ReadOnlySpan<float> vector, Span<byte> destination)
+    {
+        var max = 0f;
+        foreach (var x in vector)
+        {
+            max = Math.Max(max, Math.Abs(x));
+        }
+
+        var scale = max / 127f;
+        for (var i = 0; i < vector.Length; i++)
+        {
+            destination[i] = scale == 0f
+                ? (byte)0
+                : (byte)(sbyte)Math.Clamp(MathF.Round(vector[i] / scale, MidpointRounding.ToEven), -127f, 127f);
+        }
+    }
+
+    /// <summary>A stored int8 vector widened to float; quantizing it again gives the same bytes.</summary>
+    public static float[] Widen(ReadOnlySpan<byte> vector)
+    {
+        var floats = new float[vector.Length];
+        for (var i = 0; i < vector.Length; i++)
+        {
+            floats[i] = (sbyte)vector[i];
+        }
+
+        return floats;
     }
 
     public static double Similarity(double distance)

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Data.Sqlite;
 
@@ -7,7 +8,7 @@ namespace MemFind.Search;
 internal static class SearchDatabase
 {
     /// <summary>Layout of memfind.db; older versioned databases are rebuilt by <c>index</c>.</summary>
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
@@ -159,8 +160,79 @@ internal static class SearchDatabase
         SqliteSchema.Apply(db, "memory-v3");
         SqliteSchema.Apply(db, "chat-v3");
         SqliteVectors.Load(db);
-        SqliteSchema.Apply(db, "search-v3");
+        // Schema 3 and older stored float32 vectors.
+        var converted = Quantize(db, "memory_vectors", "vec")
+            + Quantize(db, "chat_vectors", "vec")
+            + Quantize(db, "doc_vec", "v");
+        SqliteSchema.Apply(db, "search-v4");
         transaction.Commit();
+        if (converted > 0)
+        {
+            Vacuum(db);
+        }
+    }
+
+    /// <summary>Best effort: the converted database is valid uncompacted, only slower to scan.</summary>
+    private static void Vacuum(SqliteConnection db)
+    {
+        var before = FileBytes(db);
+        try
+        {
+            Db.Exec(db, "VACUUM");
+            Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            Console.Error.WriteLine(
+                $"Compacted search index after int8 conversion: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB."
+            );
+        }
+        catch (SqliteException e)
+        {
+            Console.Error.WriteLine($"Search index not compacted after int8 conversion: {e.Message}");
+        }
+    }
+
+    private static long FileBytes(SqliteConnection db)
+    {
+        return (long)Db.Scalar(db, "PRAGMA page_count")! * (long)Db.Scalar(db, "PRAGMA page_size")!;
+    }
+
+    private static long Quantize(SqliteConnection db, string table, string column)
+    {
+        long converted = 0;
+        using var select = Db.Command(
+            db,
+            $"SELECT id, {column} FROM {table} WHERE id > $after ORDER BY id LIMIT 1024",
+            ("$after", 0L)
+        );
+        using var update = Db.Command(
+            db,
+            $"UPDATE {table} SET {column} = $v WHERE id = $id",
+            ("$v", Array.Empty<byte>()),
+            ("$id", 0L)
+        );
+        var batch = new List<(long Id, byte[] Vec)>();
+        do
+        {
+            batch.Clear();
+            using (var reader = select.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    batch.Add((reader.GetInt64(0), reader.GetFieldValue<byte[]>(1)));
+                }
+            }
+
+            foreach (var (id, vec) in batch)
+            {
+                update.Parameters["$id"].Value = id;
+                update.Parameters["$v"].Value = SqliteVectors.Quantize(MemoryMarshal.Cast<byte, float>(vec));
+                update.ExecuteNonQuery();
+                select.Parameters["$after"].Value = id;
+            }
+
+            converted += batch.Count;
+        } while (batch.Count > 0);
+
+        return converted;
     }
 
     /// <summary>Whether this database has every table the search needs (an older or foreign file has not).</summary>

@@ -29,7 +29,7 @@ internal static class ChatVectorContracts
         var before = State(first);
         Check(before.FileSize > before.Length && before.ItemsCount == 1, "incomplete tail stays uncommitted");
         Check(ChatIndex.PlanFile(transcript, before) is null, "unchanged incomplete file is skipped");
-        Check(ChatIndex.Stats(store, first) == (1L, first.Dim * sizeof(float)), "ready model reports vector bytes");
+        Check(ChatIndex.Stats(store, first) == (1L, first.Dim), "ready model reports vector bytes");
 
         File.AppendAllText(transcript, "\n");
         var appended = Prepare(before);

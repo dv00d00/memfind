@@ -54,11 +54,11 @@ internal static class SchemaContracts
             SqliteSchema.Apply(search, "search-v2");
             Db.Exec(search, """
                 INSERT INTO collections VALUES('existing','/old-root','2026-01-01');
-                INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0102');
+                INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0000803F000080BE');
                 PRAGMA user_version = 2;
                 """);
             SearchDatabase.PrepareSchema(search);
-            if (!SearchDatabase.Ready(search) || Db.Scalar(search,"SELECT hex(v) FROM doc_vec WHERE passage_id=5") as string != "0102"
+            if (!SearchDatabase.Ready(search) || Db.Scalar(search,"SELECT hex(v) FROM doc_vec WHERE passage_id=5") as string != "7FE0"
                 || Db.Scalar(search,"SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
                 || Db.Scalar(search,"SELECT sqlite_version()") as string != "3.54.1"
                 || Db.Scalar(search,"SELECT vector_version()") as string != "1.2.0")

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MemFind.Search;
@@ -108,7 +107,7 @@ internal static class ChatIndex
             JOIN chat_vector_models m ON m.model = f.model
             WHERE f.model = $model AND m.dim = $dim
             """, ("$model", spec.Name), ("$dim", spec.Dim))!;
-        return (items, items * spec.Dim * sizeof(float));
+        return (items, items * spec.Dim);
     }
 
     public static int Build(
@@ -226,7 +225,7 @@ internal static class ChatIndex
             + results.Count(file => file.Work.Old == null);
         Console.Error.WriteLine(
             $"chats: {totalItems} items, {recordCount} file record(s), "
-                + $"{totalItems * spec.Dim * sizeof(float) / 1048576} MB vectors in {total.Elapsed.TotalSeconds:F1} s"
+                + $"{totalItems * spec.Dim / 1048576} MB vectors in {total.Elapsed.TotalSeconds:F1} s"
         );
         return 0;
     }
@@ -444,7 +443,7 @@ internal static class ChatIndex
             ("$role", ""), ("$ts", ""), ("$uuid", ""), ("$preview", ""), ("$vec", Array.Empty<byte>()));
         insert.Transaction = tx;
         insert.Prepare();
-        var bytes = new byte[spec.Dim * sizeof(float)];
+        var bytes = new byte[spec.Dim];
         insert.Parameters["$vec"].Value = bytes;
         var offset = 0;
 
@@ -479,7 +478,7 @@ internal static class ChatIndex
                 insert.Parameters["$ts"].Value = item.Ts;
                 insert.Parameters["$uuid"].Value = item.Uuid;
                 insert.Parameters["$preview"].Value = item.Preview;
-                MemoryMarshal.AsBytes(vectors.Slice(offset, spec.Dim)).CopyTo(bytes);
+                SqliteVectors.Quantize(vectors.Slice(offset, spec.Dim), bytes);
                 insert.ExecuteNonQuery();
                 offset += spec.Dim;
             }
@@ -520,7 +519,7 @@ internal static class ChatIndex
             WHERE f.model = $model
             ORDER BY v.distance, r.id
             LIMIT $k
-            """, ("$q", MemoryMarshal.AsBytes(q.AsSpan()).ToArray()), ("$model", spec.Name), ("$k", k));
+            """, ("$q", SqliteVectors.Quantize(q)), ("$model", spec.Name), ("$k", k));
         using var reader = command.ExecuteReader();
         var rows = new List<Row>();
         while (reader.Read())

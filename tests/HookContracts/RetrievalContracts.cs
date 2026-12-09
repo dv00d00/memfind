@@ -60,7 +60,7 @@ internal static class RetrievalContracts
 
         var single = Index.Hits(root, [first], "claimdate", 1, embedders)!.Single();
         Check(
-            single.Item.File == "z.md" && MathF.Abs(single.Score - .9f) < 1e-6f && single.Legs is null,
+            single.Item.File == "z.md" && MathF.Abs(single.Score - Cosine(first, .9f)) < 1e-6f && single.Legs is null,
             "one memory vector reports its cosine"
         );
         var hits = Index.Hits(root, [first, second], "claimdate", 4, embedders, true)!;
@@ -73,8 +73,8 @@ internal static class RetrievalContracts
             both.Item.Title == "first title"
                 && both.Score == 1f / 61f + 1f / 62f
                 && both.Legs is [var firstLeg, var secondLeg]
-                && firstLeg.Model == first.Key && firstLeg.Rank == 1 && MathF.Abs(firstLeg.Score - .9f) < 1e-6f
-                && secondLeg.Model == second.Key && secondLeg.Rank == 2 && MathF.Abs(secondLeg.Score - .8f) < 1e-6f,
+                && firstLeg.Model == first.Key && firstLeg.Rank == 1 && MathF.Abs(firstLeg.Score - Cosine(first, .9f)) < 1e-6f
+                && secondLeg.Model == second.Key && secondLeg.Rank == 2 && MathF.Abs(secondLeg.Score - Cosine(second, .8f)) < 1e-6f,
             "memory fusion keeps the first payload and ordered leg scores"
         );
         var lexical = hits[1];
@@ -91,7 +91,7 @@ internal static class RetrievalContracts
         );
         Check(
             Index.Hits(root, [first], "claimdate", 1, embedders)!.Single().Item.File == "z.md"
-                && Index.Stats(root, first) == (2, first.Name, 2L * first.Dim * sizeof(float)),
+                && Index.Stats(root, first) == (2, first.Name, 2L * first.Dim),
             "memory vector replacement preserves tie order and per-model stats"
         );
 
@@ -181,7 +181,7 @@ internal static class RetrievalContracts
 
         var single = ChatIndex.Hits(root, [first], "claimdate", 1, embedders)!.Single();
         Check(
-            single.Row.Line == 20 && MathF.Abs(single.Score - .9f) < 1e-6f && single.Legs is null,
+            single.Row.Line == 20 && MathF.Abs(single.Score - Cosine(first, .9f)) < 1e-6f && single.Legs is null,
             "one chat vector reports its cosine"
         );
         var hits = ChatIndex.Hits(root, [first, second], "claimdate", 3, embedders, true)!;
@@ -194,8 +194,8 @@ internal static class RetrievalContracts
             hits[0].Row.Text == "first ten"
                 && hits[0].Score == hits[1].Score
                 && hits[0].Legs is [{ Rank: 2 } firstLeg, { Rank: 1 } secondLeg]
-                && firstLeg.Model == first.Key && MathF.Abs(firstLeg.Score - .8f) < 1e-6f
-                && secondLeg.Model == second.Key && MathF.Abs(secondLeg.Score - .9f) < 1e-6f,
+                && firstLeg.Model == first.Key && MathF.Abs(firstLeg.Score - Cosine(first, .8f)) < 1e-6f
+                && secondLeg.Model == second.Key && MathF.Abs(secondLeg.Score - Cosine(second, .9f)) < 1e-6f,
             "chat fusion keeps the first payload and ordered leg scores"
         );
         Check(
@@ -247,7 +247,7 @@ internal static class RetrievalContracts
                     ("$id", id),
                     ("$text", text)
                 );
-                var v = MemoryMarshal.AsBytes(Vector(spec, 1f / id).AsSpan()).ToArray();
+                var v = SqliteVectors.Quantize(Vector(spec, 1f / id));
                 Db.Exec(
                     db,
                     "INSERT INTO doc_vec(model, passage_id, v) VALUES ($m, $id, $v)",
@@ -257,7 +257,7 @@ internal static class RetrievalContracts
                 );
             }
             // A global top-60 followed by a collection filter would lose the fifth eligible passage.
-            var closer = MemoryMarshal.AsBytes(Vector(spec, 1f).AsSpan()).ToArray();
+            var closer = SqliteVectors.Quantize(Vector(spec, 1f));
             for (var id = 100; id < 165; id++)
             {
                 Db.Exec(db, """
@@ -277,7 +277,7 @@ internal static class RetrievalContracts
             hit.Id == 5
                 && hit.Score == 1f / 65f + RankFusion.LexicalWeight / 61f
                 && hit.Legs is [var dense, var lexical] && dense.Model == spec.Key && dense.Rank == 5
-                && Math.Abs(dense.Score - .2f) < 0.000001f
+                && Math.Abs(dense.Score - Cosine(spec, .2f)) < 0.000001f
                 && lexical == new RankFusion.Leg("fts", single.Score, 1),
             $"expected document 5 with vector rank 5 and FTS rank 1, got {hit.Id}, {hit.Score}, {string.Join(',',hit.Legs ?? [])}"
         );
@@ -289,6 +289,13 @@ internal static class RetrievalContracts
         vector[0] = first;
         vector[1] = MathF.Sqrt(MathF.Max(0f, 1f - first * first));
         return vector;
+    }
+
+    /// <summary>The cosine an int8 scan reports for <see cref="Vector" /> against the (1, 0, ...) query.</summary>
+    private static float Cosine(ModelSpec spec, float first)
+    {
+        var stored = MemoryMarshal.Cast<byte, sbyte>(SqliteVectors.Quantize(Vector(spec, first)));
+        return stored[0] / MathF.Sqrt(stored[0] * stored[0] + stored[1] * stored[1]);
     }
 
     private static void Check(bool condition, string message)

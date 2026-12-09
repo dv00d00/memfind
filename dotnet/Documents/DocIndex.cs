@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -620,9 +619,7 @@ internal static class DocIndex
             for (var i = 0; i < part.Count; i++)
             {
                 insert.Parameters["$id"].Value = part[i].Id;
-                insert.Parameters["$v"].Value = MemoryMarshal
-                    .AsBytes(vectors.AsSpan(i * spec.Dim, spec.Dim))
-                    .ToArray();
+                insert.Parameters["$v"].Value = SqliteVectors.Quantize(vectors.AsSpan(i * spec.Dim, spec.Dim));
                 insert.ExecuteNonQuery();
             }
 
@@ -764,7 +761,7 @@ internal static class DocIndex
             ORDER BY s.distance, d.passage_id
             LIMIT $limit
             """,
-            ("$query", MemoryMarshal.AsBytes(q.AsSpan()).ToArray()), ("$model", spec.Name),
+            ("$query", SqliteVectors.Quantize(q)), ("$model", spec.Name),
             ("$collection", collection), ("$limit", n));
         using var reader = command.ExecuteReader();
         var ranked = new List<(long, float)>();

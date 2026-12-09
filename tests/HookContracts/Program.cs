@@ -503,7 +503,7 @@ try
         Db.Exec(db, """
             INSERT INTO memory_vectors(model,file,line,theme,title,description,text_hash,vec)
             VALUES($m,'fixture',1,'','','','',zeroblob($bytes))
-            """, ("$m", ModelSpec.Gemma.Name), ("$bytes", ModelSpec.Gemma.Dim * sizeof(float)));
+            """, ("$m", ModelSpec.Gemma.Name), ("$bytes", ModelSpec.Gemma.Dim));
         Check(ContextHook.Prepared(cache, root, gemma), "prepared memory index");
         Db.Exec(db, "DELETE FROM memory_vectors; DELETE FROM memory_vector_models;");
     }
@@ -518,7 +518,7 @@ try
             INSERT INTO chat_vector_files(model,path,file_size,length,lines,last_write,prefix_hash,items_count)
             VALUES($m,'fixture.jsonl',0,0,0,'',X'',1);
             INSERT INTO chat_vectors(file_id,line,chunk,vec) VALUES(last_insert_rowid(),1,0,zeroblob($bytes));
-            """, ("$m", spec.Name), ("$d", spec.Dim), ("$bytes", spec.Dim * sizeof(float)));
+            """, ("$m", spec.Name), ("$d", spec.Dim), ("$bytes", spec.Dim));
     }
 
     foreach (var file in ModelSpec.Gemma.Files)
@@ -749,7 +749,7 @@ try
 }
 finally
 {
-    Directory.Delete(root, true);
+    DeleteStore(root);
 }
 
 static JsonElement Element(object value)
@@ -822,6 +822,13 @@ static void Check(bool condition, string reason)
     {
         throw new Exception(reason);
     }
+}
+
+static void DeleteStore(string path)
+{
+    // Pooled connections keep memfind.db open after Dispose.
+    SqliteConnection.ClearAllPools();
+    Directory.Delete(path, true);
 }
 
 static ProcessStartInfo Worker(params string[] args)
@@ -923,7 +930,7 @@ static void MetadataContracts(string root)
             "legacy metadata migration"
         );
         using var db = SearchDatabase.Open(store, false);
-        var vector = System.Runtime.InteropServices.MemoryMarshal.AsBytes(legacy.Items[0].Vec.AsSpan()).ToArray();
+        var vector = SqliteVectors.Quantize(legacy.Items[0].Vec);
         Check(Db.Scalar(db, "SELECT count(*) FROM memory_vectors WHERE ts IS NOT NULL AND vec=$vec", ("$vec", vector)) is 3L,
             "migration updates dates and reuses vectors");
         var changed = date.AddDays(-14);

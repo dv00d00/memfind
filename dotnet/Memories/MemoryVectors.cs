@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -67,7 +66,7 @@ internal static class MemoryVectors
         while (reader.Read())
         {
             var item = ReadItem(reader);
-            item.Vec = MemoryMarshal.Cast<byte, float>(reader.GetFieldValue<byte[]>(7)).ToArray();
+            item.Vec = SqliteVectors.Widen(reader.GetFieldValue<byte[]>(7));
             index.Items.Add(item);
         }
 
@@ -92,7 +91,7 @@ internal static class MemoryVectors
             db,
             """
             INSERT INTO memory_vectors(model, file, line, ts, theme, title, description, text_hash, vec)
-            VALUES($model, $file, $line, $ts, $theme, $title, $description, $hash, vector_as_f32($vec, $dimensions))
+            VALUES($model, $file, $line, $ts, $theme, $title, $description, $hash, vector_as_i8($vec, $dimensions))
             """,
             ("$model", spec.Name), ("$dimensions", spec.Dim), ("$file", ""), ("$line", 0),
             ("$ts", DBNull.Value), ("$theme", ""), ("$title", ""), ("$description", ""),
@@ -108,7 +107,7 @@ internal static class MemoryVectors
             insert.Parameters["$title"].Value = item.Title;
             insert.Parameters["$description"].Value = item.Description;
             insert.Parameters["$hash"].Value = item.TextHash;
-            insert.Parameters["$vec"].Value = MemoryMarshal.AsBytes(item.Vec.AsSpan()).ToArray();
+            insert.Parameters["$vec"].Value = SqliteVectors.Quantize(item.Vec);
             insert.ExecuteNonQuery();
         }
 
@@ -128,7 +127,7 @@ internal static class MemoryVectors
             ORDER BY s.distance, m.id
             LIMIT $k
             """,
-            ("$query", MemoryMarshal.AsBytes(query.AsSpan()).ToArray()),
+            ("$query", SqliteVectors.Quantize(query)),
             ("$model", spec.Name),
             ("$k", Math.Max(0, k))
         );
