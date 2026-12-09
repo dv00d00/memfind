@@ -100,10 +100,7 @@ internal sealed partial class HistoryInput(
                 hits.Add(
                     hit with
                     {
-                        Score = double.Parse(
-                            match.Groups["score"].Value,
-                            CultureInfo.InvariantCulture
-                        ),
+                        Score = double.Parse(match.Groups["score"].Value),
                     }
                 );
             }

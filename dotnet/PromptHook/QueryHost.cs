@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -140,7 +139,7 @@ internal static class QueryHost
         start.ArgumentList.Add("--model");
         start.ArgumentList.Add(spec.Key);
         start.ArgumentList.Add("--threads");
-        start.ArgumentList.Add(Embedder.QueryThreads.ToString(CultureInfo.InvariantCulture));
+        start.ArgumentList.Add(Embedder.QueryThreads.ToString());
         if (gpu)
         {
             start.ArgumentList.Add("--gpu");
@@ -149,10 +148,7 @@ internal static class QueryHost
         using var process = Process.Start(start);
         if (process is not null)
         {
-            Started[spec] = string.Create(
-                CultureInfo.InvariantCulture,
-                $"started({spawn.ElapsedMilliseconds}ms)"
-            );
+            Started[spec] = $"started({spawn.ElapsedMilliseconds}ms)";
         }
     }
 

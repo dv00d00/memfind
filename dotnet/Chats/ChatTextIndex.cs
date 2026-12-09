@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -97,7 +96,7 @@ internal static class ChatTextIndex
             var full = Path.GetFullPath(path);
             present.Add(full);
             var info = new FileInfo(path);
-            var lastWrite = info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+            var lastWrite = info.LastWriteTimeUtc.ToString("o");
             if (known.TryGetValue(full, out var old))
             {
                 if (old.Length == info.Length && old.LastWrite == lastWrite)

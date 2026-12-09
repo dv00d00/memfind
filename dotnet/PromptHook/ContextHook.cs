@@ -191,10 +191,7 @@ internal static class ContextHook
                     var fallback = allowLocalQueries ? "local" : "unavailable";
                     File.AppendAllText(
                         log,
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
-                        )
+                        $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
                     );
                 }
             }
@@ -289,14 +286,8 @@ internal static class ContextHook
             // Codex memory passages are chunks of a longer file: anchor and shorten them like chat text.
             lines.Add(
                 item.Line > 0
-                    ? string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(item.Description)}"
-                    )
-                    : string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"  {similarity:0.00}  memory  {item.File}  {item.Title} - {item.Description}"
-                    )
+                    ? $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(item.Description)}"
+                    : $"  {similarity:0.00}  memory  {item.File}  {item.Title} - {item.Description}"
             );
             count++;
         }
@@ -324,7 +315,7 @@ internal static class ContextHook
                 continue;
             }
 
-            var date = Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
+            var date = Timestamp(row.Ts)?.ToString("yyyy-MM-dd") ?? row.Ts;
             lines.Add($"  {similarity:0.00}  {row.Source, -6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}");
             count++;
         }

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -241,7 +240,7 @@ internal static class ChatIndex
         }
 
         var size = info.Length;
-        var lastWrite = info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+        var lastWrite = info.LastWriteTimeUtc.ToString("o");
         if (old?.FileSize == size && old.LastWriteUtc == lastWrite)
         {
             return null;
@@ -314,7 +313,7 @@ internal static class ChatIndex
     {
         var info = new FileInfo(work.Path);
         return !info.Exists || info.Length != work.Size
-            || info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture) != work.LastWrite;
+            || info.LastWriteTimeUtc.ToString("o") != work.LastWrite;
     }
 
     private static (byte[] Prefix, byte[] Snapshot) Fingerprint(string path, long prefix, long size)

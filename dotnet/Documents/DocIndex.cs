@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -37,7 +36,7 @@ internal static class DocIndex
             "INSERT INTO collections(name, root, added) VALUES($n, $r, $a) ON CONFLICT(name) DO UPDATE SET root = $r",
             ("$n", name),
             ("$r", path),
-            ("$a", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture))
+            ("$a", DateTime.UtcNow.ToString("o"))
         );
         Console.Error.WriteLine(
             $"collection {name} -> {path}; build it with: memfind index --collection {name}"
@@ -323,7 +322,7 @@ internal static class DocIndex
             var relative = Path.GetRelativePath(folder, file).Replace('\\', '/');
             present.Add(relative);
             var info = new FileInfo(file);
-            var lastWrite = info.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+            var lastWrite = info.LastWriteTimeUtc.ToString("o");
             known.TryGetValue(relative, out var old);
             if (!rebuild && old.Id != 0 && old.Length == info.Length && old.LastWrite == lastWrite)
             {
@@ -541,8 +540,7 @@ internal static class DocIndex
                 """,
                 ("$c", name),
                 ("$m", spec.Name)
-            ),
-            CultureInfo.InvariantCulture
+            )
         );
     }
 
@@ -673,8 +671,7 @@ internal static class DocIndex
                     c,
                     "SELECT count(*) FROM doc_passages WHERE $c IS NULL OR collection = $c",
                     ("$c", collection)
-                ),
-                CultureInfo.InvariantCulture
+                )
             ) == 0
         )
         {
@@ -692,10 +689,7 @@ internal static class DocIndex
         var legs = new List<(string Name, float Weight, List<(long Id, float Score)> Ranked)>();
         foreach (var spec in specs)
         {
-            var count = Convert.ToInt64(
-                Db.Scalar(c, "SELECT count(*) FROM doc_vec WHERE model = $m", ("$m", spec.Name)),
-                CultureInfo.InvariantCulture
-            );
+            var count = Convert.ToInt64(Db.Scalar(c, "SELECT count(*) FROM doc_vec WHERE model = $m", ("$m", spec.Name)));
             if (count == 0)
             {
                 Console.Error.WriteLine(

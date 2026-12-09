@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- InvariantGlobalization makes the current culture invariant, so explicit-culture rules are redundant. -->
+    <NoWarn>$(NoWarn);CA1304;CA1305;CA1311</NoWarn>
     <AssemblyName>memfind</AssemblyName>
     <RootNamespace>MemFind</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

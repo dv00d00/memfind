@@ -103,7 +103,7 @@ internal static class MemoryVectors
         {
             insert.Parameters["$file"].Value = item.File;
             insert.Parameters["$line"].Value = item.Line;
-            insert.Parameters["$ts"].Value = (object?)item.Timestamp?.ToString("O", CultureInfo.InvariantCulture) ?? DBNull.Value;
+            insert.Parameters["$ts"].Value = (object?)item.Timestamp?.ToString("O") ?? DBNull.Value;
             insert.Parameters["$theme"].Value = item.Theme;
             insert.Parameters["$title"].Value = item.Title;
             insert.Parameters["$description"].Value = item.Description;

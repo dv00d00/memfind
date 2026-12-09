@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -33,7 +32,7 @@ internal static class SqliteVectors
             "SELECT vector_init($table, $column, $options)",
             ("$table", table),
             ("$column", column),
-            ("$options", string.Create(CultureInfo.InvariantCulture, $"type=FLOAT32,dimension={dimensions},distance=COSINE,normalized=1"))
+            ("$options", $"type=FLOAT32,dimension={dimensions},distance=COSINE,normalized=1")
         );
     }
 

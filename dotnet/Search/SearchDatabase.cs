@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Microsoft.Data.Sqlite;
 
@@ -167,7 +166,7 @@ internal static class SearchDatabase
     /// <summary>Whether this database has every table the search needs (an older or foreign file has not).</summary>
     public static bool Ready(SqliteConnection c)
     {
-        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"), CultureInfo.InvariantCulture)
+        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"))
             == SchemaVersion;
     }
 
