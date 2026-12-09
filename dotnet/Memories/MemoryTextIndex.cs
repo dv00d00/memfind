@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -16,25 +15,22 @@ internal static class MemoryTextIndex
     /// </summary>
     private const int ReaderBusyMs = 200;
 
-    public static int Sync(string root, TranscriptSources sources)
+    /// <summary>The full text of each memory: its embedded text as the title, and its body.</summary>
+    public static List<(string Title, string Body)> Text(string root, List<MemoryDoc> docs)
     {
-        if (!Directory.Exists(root))
+        // A store note's body is the file without its front matter; a Codex passage is its own text.
+        return docs.Select(doc => (doc.Text, doc.Line > 0 ? doc.Description : Body(Path.Combine(root, doc.File)))).ToList();
+    }
+
+    /// <summary>Rewrites the full text, row i keyed by memories.id <paramref name="ids" />[i]; in the caller's transaction.</summary>
+    public static void Write(SqliteConnection c, IReadOnlyList<long> ids, IReadOnlyList<(string Title, string Body)> text)
+    {
+        if (text.Count > 0 && text.Count != ids.Count)
         {
-            return 0;
+            throw new ArgumentException("Memory full text differs from the memory count", nameof(text));
         }
 
-        var sw = Stopwatch.StartNew();
-        var docs = Store.Parse(root, sources);
-        using var c = SearchDatabase.Open(root, true);
-        using var tx = c.BeginTransaction();
-        Db.Exec(c, "DELETE FROM memory_fts");
-        Db.Exec(c, "DELETE FROM memory_rows");
-        using var row = Db.Command(
-            c,
-            "INSERT INTO memory_rows(file, line) VALUES($f, $l) RETURNING id",
-            ("$f", ""),
-            ("$l", 0)
-        );
+        Db.Exec(c, "INSERT INTO memory_fts(memory_fts) VALUES ('delete-all')");
         using var fts = Db.Command(
             c,
             "INSERT INTO memory_fts(rowid, title, body) VALUES($id, $t, $b)",
@@ -42,23 +38,13 @@ internal static class MemoryTextIndex
             ("$t", ""),
             ("$b", "")
         );
-        foreach (var doc in docs)
+        for (var i = 0; i < text.Count; i++)
         {
-            row.Parameters["$f"].Value = doc.File;
-            row.Parameters["$l"].Value = doc.Line;
-            fts.Parameters["$id"].Value = (long)row.ExecuteScalar()!;
-            fts.Parameters["$t"].Value = doc.Text;
-            // A store note's body is the file without its front matter; a Codex passage is its own text.
-            fts.Parameters["$b"].Value =
-                doc.Line > 0 ? doc.Description : Body(Path.Combine(root, doc.File));
+            fts.Parameters["$id"].Value = ids[i];
+            fts.Parameters["$t"].Value = text[i].Title;
+            fts.Parameters["$b"].Value = text[i].Body;
             fts.ExecuteNonQuery();
         }
-
-        tx.Commit();
-        Console.Error.WriteLine(
-            $"memories: full text for {docs.Count} in {sw.Elapsed.TotalSeconds:F1} s"
-        );
-        return 0;
     }
 
     private static string Body(string path)
@@ -83,8 +69,8 @@ internal static class MemoryTextIndex
         }
     }
 
-    /// <summary>BM25 top n memories as (file, line); empty when there is no full text yet, or it is busy.</summary>
-    public static List<(string File, int Line, float Score)> Search(
+    /// <summary>BM25 top n memories; empty when there is no full text yet, or it is busy.</summary>
+    public static List<(IndexItem Item, float Score)> Search(
         string root,
         string query,
         int n
@@ -100,13 +86,13 @@ internal static class MemoryTextIndex
         }
     }
 
-    private static List<(string File, int Line, float Score)> SearchCore(
+    private static List<(IndexItem Item, float Score)> SearchCore(
         string root,
         string query,
         int n
     )
     {
-        var list = new List<(string, int, float)>();
+        var list = new List<(IndexItem, float)>();
         if (SearchDatabase.Match(query) is not { } match || !SearchDatabase.Exists(root))
         {
             return list;
@@ -120,8 +106,9 @@ internal static class MemoryTextIndex
 
         using var command = Db.Command(
             c,
-            """
-            SELECT r.file, r.line, bm25(memory_fts, 2.0, 1.0) AS s FROM memory_fts JOIN memory_rows r ON r.id = memory_fts.rowid
+            $"""
+            SELECT {MemoryVectors.ItemColumns}, bm25(memory_fts, 2.0, 1.0) AS s
+            FROM memory_fts CROSS JOIN memories m ON m.id = memory_fts.rowid
             WHERE memory_fts MATCH $q ORDER BY s LIMIT $n
             """,
             ("$q", match),
@@ -130,7 +117,7 @@ internal static class MemoryTextIndex
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            list.Add((reader.GetString(0), reader.GetInt32(1), (float)-reader.GetDouble(2)));
+            list.Add((MemoryVectors.ReadItem(reader), (float)-reader.GetDouble(7)));
         }
 
         return list;

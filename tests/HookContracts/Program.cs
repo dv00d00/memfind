@@ -66,7 +66,8 @@ Directory.CreateDirectory(root);
 try
 {
     ModelSpec[] gemma = [ModelSpec.Gemma];
-    ModelSpec[] both = [ModelSpec.Gemma, ModelSpec.Gemma2];
+    // ContextHook gates each leg by its own model's floor; a second spec with gemma2's floor exercises that.
+    ModelSpec[] both = [ModelSpec.Gemma, ModelSpec.Gemma with { Key = "gemma2", Floor = .74 }];
     var off = new RecencyOptions { Boost = 0 };
     var decay = new RecencyOptions();
     var current = Path.Combine(root, "current.jsonl");
@@ -499,13 +500,13 @@ try
     Check(!ContextHook.Prepared(cache, root, gemma), "missing indexes skip search");
     using (var db = SearchDatabase.Open(root, true))
     {
-        Db.Exec(db, "INSERT INTO memory_vector_models VALUES ($m,$dim,'now')", ("$m", ModelSpec.Gemma.Name), ("$dim", ModelSpec.Gemma.Dim));
+        SearchDatabase.UseModel(db, ModelSpec.Gemma);
         Db.Exec(db, """
-            INSERT INTO memory_vectors(model,file,line,theme,title,description,text_hash,vec)
-            VALUES($m,'fixture',1,'','','','',zeroblob($bytes))
-            """, ("$m", ModelSpec.Gemma.Name), ("$bytes", ModelSpec.Gemma.Dim));
+            INSERT INTO memories(file,line,theme,title,description,text_hash,vec)
+            VALUES('fixture',1,'','','','',zeroblob($bytes))
+            """, ("$bytes", ModelSpec.Gemma.Dim));
         Check(ContextHook.Prepared(cache, root, gemma), "prepared memory index");
-        Db.Exec(db, "DELETE FROM memory_vectors; DELETE FROM memory_vector_models;");
+        Db.Exec(db, "DELETE FROM memories; DELETE FROM settings;");
     }
     AddChatFixture(ModelSpec.Gemma);
     Check(ContextHook.Prepared(cache, root, gemma), "prepared chat index alone");
@@ -513,12 +514,13 @@ try
     void AddChatFixture(ModelSpec spec)
     {
         using var db = SearchDatabase.Open(root, true);
+        SearchDatabase.UseModel(db, spec);
         Db.Exec(db, """
-            INSERT INTO chat_vector_models(model,dim,include_agents,sources) VALUES($m,$d,1,3);
-            INSERT INTO chat_vector_files(model,path,file_size,length,lines,last_write,prefix_hash,items_count)
-            VALUES($m,'fixture.jsonl',0,0,0,'',X'',1);
-            INSERT INTO chat_vectors(file_id,line,chunk,vec) VALUES(last_insert_rowid(),1,0,zeroblob($bytes));
-            """, ("$m", spec.Name), ("$d", spec.Dim), ("$bytes", spec.Dim));
+            INSERT INTO chat_files(path,file_size,length,lines,last_write,prefix_hash,items_count)
+            VALUES('fixture.jsonl',0,0,0,'',X'',1);
+            INSERT INTO chats(file_id,line,chunk,source,session,cwd,role,ts,uuid,preview,vec)
+            VALUES(last_insert_rowid(),1,0,'','','','','','','',zeroblob($bytes));
+            """, ("$bytes", spec.Dim));
     }
 
     foreach (var file in ModelSpec.Gemma.Files)
@@ -531,17 +533,6 @@ try
         File.WriteAllText(path, "fixture");
     }
 
-    Check(!ContextHook.Prepared(cache, root, both), "every selected model must have its files");
-    var gemma2Cache = Path.Combine(cache, ModelSpec.Gemma2.Name);
-    Directory.CreateDirectory(gemma2Cache);
-    foreach (var file in ModelSpec.Gemma2.Files)
-    {
-        File.WriteAllText(Path.Combine(gemma2Cache, file.File), "fixture");
-    }
-
-    Check(!ContextHook.Prepared(cache, root, both), "every selected model must have its own index");
-    AddChatFixture(ModelSpec.Gemma2);
-    Check(ContextHook.Prepared(cache, root, both), "both models prepared");
 
     // Deadline: stdin held open blocks the work, so only the budget can end the process.
     var inputStart = Worker("--input", "1500");
@@ -704,11 +695,11 @@ try
             "collection names"
         );
         Check(
-            DocIndex.Build(docsRoot, null, [], false, false) == 0,
+            DocIndex.Build(docsRoot, null, ModelSpec.Gemma, false, false, false) == 0,
             "documents index without a model"
         );
         var none = new Dictionary<ModelSpec, Task<Embedder>>();
-        var hit = DocIndex.Hits(docsRoot, [], "submissionAuthorityInd", 5, "spec", true, none)!;
+        var hit = DocIndex.Hits(docsRoot, ModelSpec.Gemma, "submissionAuthorityInd", 5, "spec", true, none)!;
         var shown = DocIndex.Rows(docsRoot, hit);
         Check(
             shown.Count == 1
@@ -724,14 +715,14 @@ try
             Path.Combine(folder, "sub", "a.md"),
             "---\ntitle: A\n---\n# A\n\nNow it says claimDate.\n"
         );
-        DocIndex.Build(docsRoot, "spec", [], false, false);
+        DocIndex.Build(docsRoot, "spec", ModelSpec.Gemma, false, false, false);
         Check(
-            DocIndex.Hits(docsRoot, [], "submissionAuthorityInd", 5, null, true, none)!.Count == 0
-                && DocIndex.Hits(docsRoot, [], "claimDate", 5, null, true, none)!.Count == 1,
+            DocIndex.Hits(docsRoot, ModelSpec.Gemma, "submissionAuthorityInd", 5, null, true, none)!.Count == 0
+                && DocIndex.Hits(docsRoot, ModelSpec.Gemma, "claimDate", 5, null, true, none)!.Count == 1,
             "a changed file replaces its passages and full text"
         );
         File.Delete(Path.Combine(folder, "sub", "a.md"));
-        DocIndex.Build(docsRoot, "spec", [], false, false);
+        DocIndex.Build(docsRoot, "spec", ModelSpec.Gemma, false, false, false);
         Check(
             DocIndex.Collections(docsRoot, "spec").Single().Passages == 0,
             "a deleted file leaves the index"
@@ -931,20 +922,27 @@ static void MetadataContracts(string root)
         );
         using var db = SearchDatabase.Open(store, false);
         var vector = SqliteVectors.Quantize(legacy.Items[0].Vec);
-        Check(Db.Scalar(db, "SELECT count(*) FROM memory_vectors WHERE ts IS NOT NULL AND vec=$vec", ("$vec", vector)) is 3L,
+        Check(Db.Scalar(db, "SELECT count(*) FROM memories WHERE ts IS NOT NULL AND vec=$vec", ("$vec", vector)) is 3L,
             "migration updates dates and reuses vectors");
         var changed = date.AddDays(-14);
         File.SetLastWriteTimeUtc(chunked, changed.UtcDateTime);
         Check(Index.Build(store, spec, false, TranscriptSources.All) == 0, "mtime-only reindex");
-        var updated = (string)Db.Scalar(db, "SELECT ts FROM memory_vectors WHERE file=$f", ("$f",chunked))!;
+        var updated = (string)Db.Scalar(db, "SELECT ts FROM memories WHERE file=$f", ("$f",chunked))!;
         Check(DateTimeOffset.Parse(updated) == changed, "mtime-only edit persisted");
-        Check(Db.Scalar(db, "SELECT count(*) FROM memory_vectors WHERE vec=$vec", ("$vec", vector)) is 3L,
+        Check(Db.Scalar(db, "SELECT count(*) FROM memories WHERE vec=$vec", ("$vec", vector)) is 3L,
             "mtime never changes embeddings");
-        var before = Db.Scalar(db, "SELECT built_at FROM memory_vector_models");
+        var before = Db.Scalar(db, "SELECT value FROM settings WHERE key = 'built_at'");
         Check(Index.Build(store, spec, false, TranscriptSources.All) == 0
-            && Equals(before, Db.Scalar(db, "SELECT built_at FROM memory_vector_models")), "unchanged index retains its build date");
+            && Equals(before, Db.Scalar(db, "SELECT value FROM settings WHERE key = 'built_at'")), "unchanged index retains its build date");
+        var written = File.GetLastWriteTimeUtc(plain);
+        File.AppendAllText(plain, "Zebrafinch body text.\n");
+        File.SetLastWriteTimeUtc(plain, written);
+        Check(Index.Build(store, spec, false, TranscriptSources.All) == 0
+            && Equals(before, Db.Scalar(db, "SELECT value FROM settings WHERE key = 'built_at'"))
+            && MemoryTextIndex.Search(store, "zebrafinch", 5).Single().Item.File == "fact.md",
+            "a body-only edit reaches the full text of an unchanged index");
         Check(Index.Build(store, spec, false, TranscriptSources.Claude) == 0
-            && Db.Scalar(db, "SELECT count(*) FROM memory_vectors") is 1L, "claude-only removes Codex items");
+            && Db.Scalar(db, "SELECT count(*) FROM memories") is 1L, "claude-only removes Codex items");
     }
     finally
     {

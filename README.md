@@ -82,8 +82,8 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind serve` | Keep gemma's query session loaded; `context-hook` asks it over a per-user named pipe, starts one when none is listening, and uses the hook budget to wait for it on Unix or embed locally on Windows |
 | `memfind --help` | Usage |
 
-Every command takes `--model gemma|gemma2` or a comma list such as `gemma,gemma2`; `gemma` is the default.
-On `index`, a list builds each model in turn; on a query it searches with each and fuses the rankings.
+A store holds one embedding model, `gemma`, the default for `--model`. A comma list is rejected (exit 2).
+Indexing with a model other than the store's drops every vector, so memories, chats and documents are embedded again.
 
 ## Flags
 
@@ -107,7 +107,7 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 | `--fts-weight <w>` | queries | RRF weight of the BM25 leg (default 0.25) |
 | `--no-agents` | `index` | Skip subagent transcripts and sidechain messages (indexed by default; `--include-agents` is accepted and does nothing) |
 | `--sources <list>` | `index`, `backfill-hits` | `claude`, `codex` or `claude,codex` (default both). For indexing, Codex includes its rollouts and memories; changing sources rebuilds the chat index and rewrites the memory index. For hit backfill, sources select which transcripts to replay. |
-| `--model <name>` | `index`, queries, `stats` | `gemma` (default), `gemma2`, or a comma list such as `gemma,gemma2` |
+| `--model <name>` | `index`, queries, `stats` | `gemma` (the default and only model) |
 | `--gpu` | `index` | Try the CUDA execution provider, fall back to CPU |
 | `--threads N` | all | Intra-op and parse threads (default: half the cores; a search uses 4 intra-op) |
 | `--offline` | all | Fail instead of downloading missing model files |
@@ -118,26 +118,27 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 
 `index` also writes `<store>/.memfind/memfind.db` (SQLite, WAL). It holds an FTS5 index over the memories
 (title, description and index hook, plus the whole note body, which the vectors never see) and the chat
-chunks (whole text, not the 300-character preview). A query runs each model's cosine ranking and the BM25
+chunks (whole text, not the 300-character preview). A query runs the model's cosine ranking and the BM25
 ranking and fuses them with RRF (k = 60; the BM25 leg weighted by `--fts-weight`, default 0.25). An exact
 identifier, item number or section number (`submissionAuthorityInd`, `75870`, `127A`) is then found even
 when no vector ranks it. With full text, the score column is the fused score, and `--json` carries
 `models` with an `fts` leg. `--no-fts` gives the old vector-only search. The prompt hook uses full text
 only with `context-hook --fts`. There the BM25 leg only reorders hits; every hit still needs a model
-cosine above its floor.
+cosine above its floor. Each full-text row is keyed by its memory or chat row and written in the same
+transaction as the vector, so the two indexes always hold the same items.
 
 The tokenizer is `unicode61 remove_diacritics 2`, without stemming. A query word with inner punctuation
 (`MN.1.1`, `GK_COMMENTS`) becomes a phrase of its parts. Every term is quoted, so FTS5 syntax in a query
 has no effect. Common English stopwords are dropped.
 
-Run `memfind index` after upgrading to populate each selected corpus and model. Searches reuse those indexes across sessions.
+Run `memfind index` after upgrading to populate each selected corpus. Searches reuse those indexes across sessions.
 
 ## Document collections
 
 ```sh
 memfind collection add medicare C:\Git\docs\medicare\official\md
-memfind index --collection medicare --model gemma,gemma2 --gpu
-memfind submissionAuthorityInd --collection medicare -k 5          # every model with vectors, plus BM25
+memfind index --collection medicare --gpu
+memfind submissionAuthorityInd --collection medicare -k 5          # vectors plus BM25
 memfind how long must an assignment agreement be kept --docs --json
 memfind show C:\Git\docs\medicare\official\md\law\act-c138-v2-health-insurance-act-1973.md:2391 -c 1
 ```
@@ -148,8 +149,8 @@ is cut between rows (pipe tables at each row, HTML tables at `</tr>`). Every pie
 row(s). Each passage keeps its heading path and its 1-based line range. The text that is embedded,
 indexed and returned has HTML tags, entities, Markdown escapes and `**` removed. The YAML front matter is
 read: `title`, `publisher`, `source_url`, `captured`, `last_updated`, `source_page`, `source_file`,
-`topic`. There is no cap on hits per file. Without `--model`, a document search uses every model the collection has
-vectors for; each leg ranks at least 60 candidates before the fusion.
+`topic`. There is no cap on hits per file. The vector and BM25 legs each rank at least 60 candidates before
+the fusion.
 
 A doc hit prints five lines:
 
@@ -209,8 +210,8 @@ Chat hit, three lines — score row, anchor, preview:
 
 The second line is the anchor: feed it straight to `memfind show`.
 
-Under a model list such as `--model gemma,gemma2` the score column is the fused score and the first
-line ends with the legs that produced it: `[gemma #1 0.592 gemma2 #1 0.780]`.
+With full text (the default) the score column is the fused score and the first line ends with the legs
+that produced it, for example `[gemma #1 0.592 fts #1 7.310]`.
 
 `show`, one header plus the full text per message, blank line between; the anchored message's
 header starts with `>>>` instead of `---`:
@@ -236,10 +237,10 @@ Text mode renders chat time locally. `score` is rounded to 4 decimals.
 | `show` | `role`, `ts`, `line`, `uuid`, `anchor` (bool), `text` (full) |
 | `stats` | `store`, `memories`, `memoryBytes`, `memoryModel`, `chatItems`, `transcripts`, `chatModel`, `includeAgents`, `metaVersion`, `vecBytes`, `metaBytes`, `stateBytes`, `threads`, `batch`, `cores`, `models` |
 
-Under a model list a hit's `score` is the fused score and it carries `models`, one object per
-contributing leg: `{model, score, rank}` — that leg's own cosine and 1-based rank. `stats` always
-carries `models`, one object per model with an index on disk: `{key, memories, memoryBytes,
-memoryModel, chatItems, transcripts, chatModel, vecBytes}`; the top-level fields stay gemma's.
+With full text a hit's `score` is the fused score and it carries `models`, one object per
+contributing leg: `{model, score, rank}` — the model's cosine or the `fts` BM25 score, and the 1-based rank.
+`stats` carries `models`, one object for the store's model: `{key, memories, memoryBytes,
+memoryModel, chatItems, transcripts, chatModel, vecBytes}`, the same values as the top-level fields.
 
 `line` is the 1-based line of the message's JSONL record in `file`; `uuid` is that record's
 top-level `uuid`. A long message is split into chunks that share `line` and `uuid` and differ by
@@ -251,36 +252,24 @@ The store keeps its databases under `<store>/.memfind/`.
 
 | File | Contents |
 | --- | --- |
-| `memfind.db` | Model-specific memory and chat vectors, chat source anchors and checkpoints, document collections and passages, and full-text indexes. SQLite uses WAL mode. |
+| `memfind.db` | Memory and chat vectors of the store's one model with their full-text rows, chat source anchors and checkpoints, document collections, passages and vectors, and the settings that name the model. SQLite uses WAL mode. |
 | `hits.db` | Durable observations of displays and confirmed opens. Rebuilding the search index preserves the observations. |
 | `index.lock` | Coordinates concurrent indexers for this store. |
 
-The first `memfind index` upgrades a v2 search database to v3 in a transaction. Registered collections and existing document vectors survive. The memory indexer can reuse legacy JSON vectors when the model, dimension and source text hash match. The chat indexer rereads the original transcripts. It publishes vectors, metadata and resume offsets together. Old chat sidecars can be retained for rollback.
+The first command that opens a schema 3 or 4 search database for writing upgrades it to schema 5 in one transaction, then compacts it. Gemma's vectors, the full text and the chat checkpoints are kept, so nothing is embedded again; vectors of other models are dropped. A transcript whose full text and vectors disagree is dropped and read again by the next `index`. Older databases are rebuilt by `index`; registered collections survive. The memory indexer can reuse legacy JSON vectors when the model, dimension and source text hash match. The chat indexer publishes vectors, full text, metadata and resume offsets together. Old chat sidecars can be retained for rollback.
 
-Vectors are normalized float32 BLOBs. SQLite Vector performs exact cosine search inside SQLite. Model and collection filters apply before the top-k limit. Hits carry their original source anchors. In `stats --json`, `memoryBytes` and `vecBytes` count vector payload bytes. `dbBytes` is the main database file size. The legacy `metaBytes` and `stateBytes` fields are zero because SQLite now owns that storage.
+Vectors are int8 BLOBs, one byte per dimension. SQLite Vector performs exact cosine search inside SQLite. A collection filter applies before the top-k limit. Hits carry their original source anchors. In `stats --json`, `memoryBytes` and `vecBytes` count vector payload bytes. `dbBytes` is the main database file size. The legacy `metaBytes` and `stateBytes` fields are zero because SQLite now owns that storage.
 
 ## Models
 
 | Key | Model | Dim | Files in the OS local application data directory under `memfind/<model>/` |
 | --- | --- | --- | --- |
 | `gemma` (default) | embeddinggemma-300m, int8 | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` |
-| `gemma2` | EmbeddingGemma 2 (google/embeddinggemma-2), text path, int8 ONNX by onnx-community, pinned revision, SHA-256 checked | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` (Google's) |
-
-Gemma 2 has its own model rows in SQLite. Its graph also takes
-image, video and audio features; memfind feeds them empty. See docs/rag.md for the files, hashes and the
-measurements.
 
 Downloaded from huggingface.co on first use; `show` never loads a model. gemma's weights are
 external to the graph, so both `.onnx` files must keep their published names and sit together.
-Each model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
-and 512/256 token caps are shared, so the chat chunking means the same thing under either.
-
-### `--model gemma,gemma2`
-
-Each leg is searched separately and the rankings are fused with RRF,
-`sum over legs of 1 / (60 + rank)`, taking 3k from each leg and cutting to k. The models' cosines
-are on different scales (gemma2's sit far higher), so nothing but the ranks is comparable. A leg with no index on disk prints
-one line to stderr and is skipped; with no legs left the query exits 1.
+The model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
+with 512/256 token caps.
 
 ### `--gpu`
 
@@ -337,8 +326,7 @@ also match the line anchor. A turn with no recorded display has unknown exposure
 Codex. It reads the hook event on stdin, searches the existing memory and chat
 indexes in-process and writes one JSON object,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`.
-It uses the `--model` value given on its command line (`gemma`, `gemma2` or a
-comma list, whose rankings it fuses with RRF) and defaults to `gemma`.
+It uses the `--model` value given on its command line, `gemma`, the default.
 
 `additionalContext` is one header line, then one line per hit: memories first,
 then chat transcripts, at most `-k` (default 3) of each after the filters below.
@@ -366,12 +354,9 @@ indexes, and skips retrieval if any selected model file is missing/empty or a
 selected model has neither a memory nor a chat index. Only already-built indexes
 are searched; build the chat index separately to include transcripts.
 
-The similarity floor is per model, on that model's cosine: gemma 0.38 (an initial
-local probe setting), gemma2 0.74 (its null p99.5); neither is a calibrated
-confidence probability. With a model list a hit
-passes when at least one of its legs clears its own model's floor, and its similarity
-is the highest cosine among the legs that do. Memories keep their search-score order
-(RRF when fused, cosine for a single model). The hook retrieves 64 candidates per
+The similarity floor is on the model's cosine: gemma 0.38 (an initial local probe
+setting), not a calibrated confidence probability. Memories keep their search-score order
+(RRF when fused with full text, otherwise cosine). The hook retrieves 64 candidates per
 source, so this orders that candidate subset, not the whole corpus. Ordinary CLI
 search keeps its existing ordering.
 

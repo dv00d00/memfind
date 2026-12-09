@@ -9,7 +9,7 @@ namespace MemFind.Documents;
 
 /// <summary>
 ///     Document collections: folders of Markdown registered by name in the store's memfind.db, split into passages
-///     (Docs), indexed for full text (FTS5, BM25) and embedded per model. Search fuses the legs with RRF.
+///     (Docs), indexed for full text (FTS5, BM25) and embedded with the store's model. Search fuses the legs with RRF.
 /// </summary>
 internal static class DocIndex
 {
@@ -142,29 +142,20 @@ internal static class DocIndex
             }
         }
 
+        var model = SearchDatabase.Setting(c, "model");
         foreach (var info in list)
         {
-            using var models = Db.Command(
-                c,
-                "SELECT DISTINCT v.model FROM doc_vec v JOIN doc_passages p ON p.id = v.passage_id WHERE p.collection = $c",
-                ("$c", info.Name)
-            );
-            using var reader = models.ExecuteReader();
-            while (reader.Read())
+            if (model is not null && (long)Db.Scalar(
+                    c,
+                    "SELECT EXISTS (SELECT 1 FROM doc_vec v JOIN doc_passages p ON p.id = v.passage_id WHERE p.collection = $c)",
+                    ("$c", info.Name)
+                )! != 0)
             {
-                info.Models.Add(ModelSpec.ByName(reader.GetString(0))?.Key ?? reader.GetString(0));
+                info.Models.Add(ModelSpec.ByName(model)?.Key ?? model);
             }
         }
 
         return list;
-    }
-
-    /// <summary>The models with document vectors in this store (one collection or all), gemma when there are none.</summary>
-    internal static ModelSpec[] Models(string root, string? collection)
-    {
-        var keys = Collections(root, collection).SelectMany(c => c.Models).ToHashSet();
-        var models = ModelSpec.All.Where(m => keys.Contains(m.Key)).ToArray();
-        return models.Length == 0 ? [ModelSpec.Default] : models;
     }
 
     private static bool NameOk(string name)
@@ -194,7 +185,7 @@ internal static class DocIndex
     public static int Build(
         string root,
         string? only,
-        ModelSpec[] specs,
+        ModelSpec spec,
         bool gpu,
         bool rebuild,
         bool embed = true
@@ -257,7 +248,11 @@ internal static class DocIndex
         var embedders = new Dictionary<ModelSpec, Embedder>();
         try
         {
-            foreach (var spec in specs)
+            if (embed)
+            {
+                SearchDatabase.UseModel(c, spec);
+            }
+
             foreach (var (name, _) in collections)
             {
                 if (embed)
@@ -347,13 +342,13 @@ internal static class DocIndex
             var parsed = Docs.Parse(Encoding.UTF8.GetString(bytes));
             using var tx = c.BeginTransaction();
             // Vectors of passages whose text survives the edit are carried over to the new rows.
-            var reuse = new Dictionary<(string Model, string Hash), byte[]>();
+            var reuse = new Dictionary<string, byte[]>();
             if (old.Id != 0)
             {
                 using (
                     var command = Db.Command(
                         c,
-                        "SELECT p.hash, v.model, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id WHERE p.file_id = $f",
+                        "SELECT p.hash, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id WHERE p.file_id = $f",
                         ("$f", old.Id)
                     )
                 )
@@ -361,10 +356,7 @@ internal static class DocIndex
                 {
                     while (reader.Read())
                     {
-                        reuse.TryAdd(
-                            (reader.GetString(1), reader.GetString(0)),
-                            (byte[])reader.GetValue(2)
-                        );
+                        reuse.TryAdd(reader.GetString(0), (byte[])reader.GetValue(1));
                     }
                 }
 
@@ -422,8 +414,7 @@ internal static class DocIndex
             );
             using var vec = Db.Command(
                 c,
-                "INSERT INTO doc_vec(model, passage_id, v) VALUES($m, $id, $v)",
-                ("$m", ""),
+                "INSERT INTO doc_vec(passage_id, v) VALUES($id, $v)",
                 ("$id", 0L),
                 ("$v", Array.Empty<byte>())
             );
@@ -442,14 +433,8 @@ internal static class DocIndex
                 fts.Parameters["$h"].Value = Heading(title, passage.Heading);
                 fts.Parameters["$t"].Value = passage.Text;
                 fts.ExecuteNonQuery();
-                foreach (var ((model, h), blob) in reuse)
+                if (reuse.TryGetValue(hash, out var blob))
                 {
-                    if (h != hash)
-                    {
-                        continue;
-                    }
-
-                    vec.Parameters["$m"].Value = model;
                     vec.Parameters["$id"].Value = id;
                     vec.Parameters["$v"].Value = blob;
                     vec.ExecuteNonQuery();
@@ -535,10 +520,10 @@ internal static class DocIndex
                 c,
                 """
                 SELECT count(*) FROM doc_passages p WHERE p.collection = $c
-                AND NOT EXISTS (SELECT 1 FROM doc_vec v WHERE v.model = $m AND v.passage_id = p.id)
+                AND (NOT $held OR NOT EXISTS (SELECT 1 FROM doc_vec v WHERE v.passage_id = p.id))
                 """,
                 ("$c", name),
-                ("$m", spec.Name)
+                ("$held", SearchDatabase.HasModel(c, spec))
             )
         );
     }
@@ -558,11 +543,10 @@ internal static class DocIndex
                 c,
                 """
                 SELECT p.id, f.title, p.heading, p.text FROM doc_passages p JOIN doc_files f ON f.id = p.file_id
-                WHERE p.collection = $c AND NOT EXISTS (SELECT 1 FROM doc_vec v WHERE v.model = $m AND v.passage_id = p.id)
+                WHERE p.collection = $c AND NOT EXISTS (SELECT 1 FROM doc_vec v WHERE v.passage_id = p.id)
                 ORDER BY p.id
                 """,
-                ("$c", name),
-                ("$m", spec.Name)
+                ("$c", name)
             )
         )
         using (var reader = command.ExecuteReader())
@@ -611,8 +595,7 @@ internal static class DocIndex
             using var tx = c.BeginTransaction();
             using var insert = Db.Command(
                 c,
-                "INSERT OR REPLACE INTO doc_vec(model, passage_id, v) VALUES($m, $id, $v)",
-                ("$m", spec.Name),
+                "INSERT OR REPLACE INTO doc_vec(passage_id, v) VALUES($id, $v)",
                 ("$id", 0L),
                 ("$v", Array.Empty<byte>())
             );
@@ -639,12 +622,12 @@ internal static class DocIndex
     }
 
     /// <summary>
-    ///     Top k passages of one collection or all: each model's cosine ranking and the BM25 ranking, fused by RRF
+    ///     Top k passages of one collection or all: the cosine ranking and the BM25 ranking, fused by RRF
     ///     over each leg's top max(3k, 60) (the BM25 leg weighted by RankFusion.LexicalWeight). Null when nothing is indexed.
     /// </summary>
     public static List<Hit>? Hits(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         string? collection,
@@ -684,27 +667,15 @@ internal static class DocIndex
         // any passage two legs both list near the bottom, and the result changed with -k.
         var pool = Math.Max(3 * k, 60);
         var legs = new List<(string Name, float Weight, List<(long Id, float Score)> Ranked)>();
-        foreach (var spec in specs)
+        if (!SearchDatabase.HasModel(c, spec) || (long)Db.Scalar(c, "SELECT EXISTS (SELECT 1 FROM doc_vec)")! == 0)
         {
-            var count = Convert.ToInt64(Db.Scalar(c, "SELECT count(*) FROM doc_vec WHERE model = $m", ("$m", spec.Name)));
-            if (count == 0)
-            {
-                Console.Error.WriteLine(
-                    $"no {spec.Key} vectors for documents — run: memfind index --docs --model {spec.Key}"
-                );
-                continue;
-            }
-
-            Embedder.Preload(embedders, spec);
+            Console.Error.WriteLine(
+                $"no {spec.Key} vectors for documents — run: memfind index --docs --model {spec.Key}"
+            );
         }
-
-        foreach (var spec in specs)
+        else
         {
-            if (!embedders.ContainsKey(spec) && !Embedder.QueryVectors.ContainsKey(spec))
-            {
-                continue;
-            }
-
+            Embedder.Preload(embedders, spec);
             var q = Embedder.QueryVector(embedders, spec, query);
             legs.Add((spec.Key, 1f, Scan(c, spec, q, collection, pool)));
         }
@@ -742,7 +713,11 @@ internal static class DocIndex
             .ToList();
     }
 
-    /// <summary>Cosine top n over the model's passage vectors, read straight from SQLite's page cache.</summary>
+    /// <summary>
+    ///     Cosine top n over the passage vectors, read straight from SQLite's page cache. Across all collections the
+    ///     scan keeps only the best n; within one, it ranks every vector, because the collection filter after a
+    ///     limited scan could leave fewer than n.
+    /// </summary>
     private static List<(long Id, float Score)> Scan(
         SqliteConnection c,
         ModelSpec spec,
@@ -752,17 +727,15 @@ internal static class DocIndex
     )
     {
         SqliteVectors.Initialize(c, "doc_vec", "v", spec.Dim);
-        using var command = Db.Command(c, """
-            SELECT d.passage_id, 1.0 - s.distance
-            FROM vector_full_scan('doc_vec', 'v', $query) AS s
-            JOIN doc_vec AS d ON d.id = s.rowid
-            JOIN doc_passages AS p ON p.id = d.passage_id
-            WHERE d.model = $model AND ($collection IS NULL OR p.collection = $collection)
-            ORDER BY s.distance, d.passage_id
+        using var command = Db.Command(c, $"""
+            SELECT s.rowid, 1.0 - s.distance
+            FROM vector_full_scan('doc_vec', 'v', $query{(collection is null ? ", $limit" : "")}) AS s
+            CROSS JOIN doc_passages AS p ON p.id = s.rowid
+            WHERE $collection IS NULL OR p.collection = $collection
+            ORDER BY s.distance, s.rowid
             LIMIT $limit
             """,
-            ("$query", SqliteVectors.Quantize(q)), ("$model", spec.Name),
-            ("$collection", collection), ("$limit", n));
+            ("$query", SqliteVectors.Quantize(q)), ("$collection", collection), ("$limit", n));
         using var reader = command.ExecuteReader();
         var ranked = new List<(long, float)>();
         while (reader.Read())
@@ -805,7 +778,7 @@ internal static class DocIndex
 
     public static int Search(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         string? collection,
@@ -821,7 +794,7 @@ internal static class DocIndex
             return 1;
         }
 
-        var hits = Hits(root, specs, query, k, collection, lexical, embedders);
+        var hits = Hits(root, spec, query, k, collection, lexical, embedders);
         if (hits is null)
         {
             return 1;

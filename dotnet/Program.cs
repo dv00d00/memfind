@@ -146,7 +146,7 @@ for (var i = 0; i < args.Length; i++)
         case "--model":
             if (i + 1 >= args.Length)
             {
-                Console.Error.WriteLine($"--model needs one of {ModelSpec.Keys}, or a comma list");
+                Console.Error.WriteLine($"--model needs one of {ModelSpec.Keys}");
                 return 2;
             }
 
@@ -294,28 +294,23 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-ModelSpec[] specs;
+ModelSpec spec;
 if (model is null)
 {
-    specs = [ModelSpec.Default];
+    spec = ModelSpec.Default;
 }
 else if (ModelSpec.ByKey(model) is { } picked)
 {
-    specs = [picked];
+    spec = picked;
 }
-else if (
-    model.Contains(',')
-    && model.Split(',').Select(ModelSpec.ByKey).ToArray() is var listed
-    && listed.All(m => m is not null)
-    && listed.Distinct().Count() == listed.Length
-)
+else if (model.Contains(','))
 {
-    // A comma list fuses those models, e.g. --model gemma,gemma2.
-    specs = listed!;
+    Console.Error.WriteLine($"--model takes one model ({ModelSpec.Keys}); a store holds one model, so a comma list is not accepted");
+    return 2;
 }
 else
 {
-    Console.Error.WriteLine($"--model needs one of {ModelSpec.Keys}, or a comma list");
+    Console.Error.WriteLine($"--model needs one of {ModelSpec.Keys}");
     return 2;
 }
 
@@ -345,7 +340,7 @@ if (words.Count == 1 && words[0] == "context-hook")
 {
     return ContextHook.Run(
         store,
-        specs,
+        [spec],
         recency,
         args.Contains("-k") ? k : 3,
         budgetMs,
@@ -357,13 +352,7 @@ if (words.Count == 1 && words[0] == "context-hook")
 
 if (words.Count == 1 && words[0] == "serve")
 {
-    if (specs.Length != 1)
-    {
-        Console.Error.WriteLine("serve hosts one model: --model gemma or --model gemma2");
-        return 2;
-    }
-
-    return ContextHook.Serve(idleMinutes, specs[0], gpu);
+    return ContextHook.Serve(idleMinutes, spec, gpu);
 }
 
 if (words.Count == 1 && words[0] == "index")
@@ -379,32 +368,14 @@ if (words.Count == 1 && words[0] == "index")
     var code = 0;
     if (!docs)
     {
-        foreach (var spec in specs)
+        if (!chatsOnly)
         {
-            if (!chatsOnly)
-            {
-                code = Index.Build(store, spec, gpu, sources);
-            }
-
-            if (code == 0 && !memoryOnly)
-            {
-                code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
-            }
-
-            if (code != 0)
-            {
-                break;
-            }
-        }
-
-        if (code == 0 && !chatsOnly)
-        {
-            code = MemoryTextIndex.Sync(store, sources);
+            code = Index.Build(store, spec, gpu, sources);
         }
 
         if (code == 0 && !memoryOnly)
         {
-            code = ChatTextIndex.Sync(store, rebuild, includeAgents, sources);
+            code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
         }
     }
 
@@ -412,7 +383,7 @@ if (words.Count == 1 && words[0] == "index")
     // only under --docs/--collection, so a SessionStart `memfind index` never embeds documents on the CPU.
     if (code == 0 && !chatsOnly && !memoryOnly)
     {
-        code = DocIndex.Build(store, collection, specs, gpu, rebuild, docs);
+        code = DocIndex.Build(store, collection, spec, gpu, rebuild, docs);
     }
 
     return code;
@@ -471,7 +442,7 @@ if (words.Count > 0 && words[0] == "show")
         showLine,
         context,
         json,
-        includeAgents || ChatIndex.LoadState(store, specs[0]).IncludeAgents,
+        includeAgents || ChatIndex.LoadState(store, spec).IncludeAgents,
         stdout
     );
 }
@@ -497,11 +468,10 @@ try
     }
 
     if (docs)
-        // Without --model, documents are searched with every model that has vectors for them.
     {
         return DocIndex.Search(
             store,
-            model is null ? DocIndex.Models(store, collection) : specs,
+            spec,
             query,
             k,
             collection,
@@ -514,21 +484,21 @@ try
 
     if (chatsOnly)
     {
-        return ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
+        return ChatIndex.Search(store, spec, query, k, json, embedders, stdout, lexical);
     }
 
     if (memoryOnly)
     {
-        return Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
+        return Index.Search(store, spec, query, k, json, embedders, stdout, lexical);
     }
 
-    var code = Index.Search(store, specs, query, k, json, embedders, stdout, lexical);
+    var code = Index.Search(store, spec, query, k, json, embedders, stdout, lexical);
     if (!json)
     {
         Console.WriteLine();
     }
 
-    var chatCode = ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
+    var chatCode = ChatIndex.Search(store, spec, query, k, json, embedders, stdout, lexical);
     return code == 0 || chatCode == 0 ? 0 : 1;
 }
 finally
@@ -544,7 +514,7 @@ static void Usage()
 
           memfind index [options]              build both indexes (<store>/.memfind/)
           memfind <query words...> [-k N]      search memories, chats and agent chats; default k=5
-          memfind ... --model gemma|gemma2     which model to index/search with
+          memfind ... --model gemma            which model to index/search with
           memfind <query words...> --chats     search chat transcripts only (main and agent)
           memfind <query words...> --memories  search memories only
           memfind show <file>:<line> [-c N]    print that transcript message, or document passage, in full
@@ -590,7 +560,7 @@ static void Usage()
                            (default: 0.001; 0 disables; memories never decay)
           --recency-half-life <days>   context-hook only: age at half the power-law bonus
                            (default: 21, > 0); bonus = boost / sqrt(1 + 3 * age / days)
-          --model <name>   gemma (default), gemma2, or a comma list such as gemma,gemma2
+          --model <name>   gemma (the default and only model)
           --chats, --chats-only     search chat transcripts only (main and agent)
           --memories, --memory-only search memories only
           --all            search memories and chats (the default; collections need --docs)
@@ -607,10 +577,9 @@ static void Usage()
         Exit codes: 0 ok, 1 missing/old index or an anchor that is not a message,
         2 bad arguments.
 
-        Models: embeddinggemma-300m (768-dim, int8, the default) and embeddinggemma-2
-        (768-dim, int8), cached in local app data/memfind/, downloaded from
-        huggingface.co on first use. SQLite stores each model's vectors in memfind.db. --model gemma,gemma2 searches each and fuses the two rankings (RRF),
-        printing the fused score. Indexing reads both Claude and Codex session roots unless --sources narrows it.
+        Model: embeddinggemma-300m (768-dim, int8), cached in local app data/memfind/, downloaded from
+        huggingface.co on first use. SQLite stores its vectors in memfind.db; the full-text (BM25) leg is fused
+        with them by RRF. Indexing reads both Claude and Codex session roots unless --sources narrows it.
 
         Examples:
           memfind index

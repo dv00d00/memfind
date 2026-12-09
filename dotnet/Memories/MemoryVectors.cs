@@ -6,62 +6,36 @@ namespace MemFind.Memories;
 
 internal static class MemoryVectors
 {
-    private const string ItemColumns = "m.file, m.line, m.ts, m.theme, m.title, m.description, m.text_hash";
+    internal const string ItemColumns = "m.file, m.line, m.ts, m.theme, m.title, m.description, m.text_hash";
 
     public static bool Ready(SqliteConnection db, ModelSpec spec)
     {
-        return (long)Db.Scalar(
-            db,
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM memory_vector_models AS model
-                JOIN memory_vectors AS m USING (model)
-                WHERE model.model = $model AND model.dimensions = $dimensions
-            )
-            """,
-            ("$model", spec.Name),
-            ("$dimensions", spec.Dim)
-        )! != 0;
+        return SearchDatabase.HasModel(db, spec)
+            && (long)Db.Scalar(db, "SELECT EXISTS (SELECT 1 FROM memories)")! != 0;
     }
 
     public static (int Count, string Model, long VectorBytes) Stats(SqliteConnection db, ModelSpec spec)
     {
-        using var command = Db.Command(
-            db,
-            """
-            SELECT count(m.id), model.model, coalesce(sum(length(m.vec)), 0)
-            FROM memory_vector_models AS model
-            LEFT JOIN memory_vectors AS m USING (model)
-            WHERE model.model = $model AND model.dimensions = $dimensions
-            GROUP BY model.model
-            """,
-            ("$model", spec.Name),
-            ("$dimensions", spec.Dim)
-        );
+        if (!SearchDatabase.HasModel(db, spec) || SearchDatabase.Setting(db, "built_at") is null)
+        {
+            return (0, "(none)", 0);
+        }
+
+        using var command = Db.Command(db, "SELECT count(*), coalesce(sum(length(vec)), 0) FROM memories");
         using var reader = command.ExecuteReader();
-        return reader.Read() ? (reader.GetInt32(0), reader.GetString(1), reader.GetInt64(2)) : (0, "(none)", 0);
+        reader.Read();
+        return (reader.GetInt32(0), spec.Name, reader.GetInt64(1));
     }
 
     public static IndexFile? Load(SqliteConnection db, ModelSpec spec)
     {
-        using var metadata = Db.Command(
-            db,
-            "SELECT dimensions, built_at FROM memory_vector_models WHERE model = $model",
-            ("$model", spec.Name)
-        );
-        using var state = metadata.ExecuteReader();
-        if (!state.Read())
+        if (!SearchDatabase.HasModel(db, spec) || SearchDatabase.Setting(db, "built_at") is not { } built)
         {
             return null;
         }
 
-        var index = new IndexFile { Model = spec.Name, Dim = state.GetInt32(0), BuiltAt = state.GetString(1) };
-        state.Close();
-        using var command = Db.Command(
-            db,
-            $"SELECT {ItemColumns}, m.vec FROM memory_vectors AS m WHERE m.model = $model ORDER BY m.id",
-            ("$model", spec.Name)
-        );
+        var index = new IndexFile { Model = spec.Name, Dim = spec.Dim, BuiltAt = built };
+        using var command = Db.Command(db, $"SELECT {ItemColumns}, m.vec FROM memories AS m ORDER BY m.id");
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -73,31 +47,35 @@ internal static class MemoryVectors
         return index;
     }
 
-    public static void Replace(SqliteConnection db, ModelSpec spec, IndexFile index)
+    /// <summary>
+    ///     Replaces every memory; with <paramref name="text" /> (one title and body per item) the full text is rewritten
+    ///     in the same transaction, keyed by the new rows.
+    /// </summary>
+    public static void Replace(
+        SqliteConnection db,
+        ModelSpec spec,
+        IndexFile index,
+        IReadOnlyList<(string Title, string Body)>? text = null
+    )
     {
-        SqliteVectors.Initialize(db, "memory_vectors", "vec", spec.Dim);
+        SqliteVectors.Initialize(db, "memories", "vec", spec.Dim);
         using var transaction = db.BeginTransaction();
-        Db.Exec(db, "DELETE FROM memory_vectors WHERE model = $model", ("$model", spec.Name));
-        Db.Exec(
-            db,
-            """
-            INSERT INTO memory_vector_models(model, dimensions, built_at)
-            VALUES($model, $dimensions, $built)
-            ON CONFLICT (model) DO UPDATE SET dimensions = excluded.dimensions, built_at = excluded.built_at
-            """,
-            ("$model", spec.Name), ("$dimensions", spec.Dim), ("$built", index.BuiltAt)
-        );
+        SearchDatabase.UseModel(db, spec);
+        Db.Exec(db, "DELETE FROM memories");
+        SearchDatabase.Set(db, "built_at", index.BuiltAt);
         using var insert = Db.Command(
             db,
             """
-            INSERT INTO memory_vectors(model, file, line, ts, theme, title, description, text_hash, vec)
-            VALUES($model, $file, $line, $ts, $theme, $title, $description, $hash, vector_as_i8($vec, $dimensions))
+            INSERT INTO memories(file, line, ts, theme, title, description, text_hash, vec)
+            VALUES($file, $line, $ts, $theme, $title, $description, $hash, vector_as_i8($vec, $dimensions))
+            RETURNING id
             """,
-            ("$model", spec.Name), ("$dimensions", spec.Dim), ("$file", ""), ("$line", 0),
+            ("$dimensions", spec.Dim), ("$file", ""), ("$line", 0),
             ("$ts", DBNull.Value), ("$theme", ""), ("$title", ""), ("$description", ""),
             ("$hash", ""), ("$vec", Array.Empty<byte>())
         );
         insert.Prepare();
+        var ids = new List<long>(index.Items.Count);
         foreach (var item in index.Items)
         {
             insert.Parameters["$file"].Value = item.File;
@@ -108,28 +86,40 @@ internal static class MemoryVectors
             insert.Parameters["$description"].Value = item.Description;
             insert.Parameters["$hash"].Value = item.TextHash;
             insert.Parameters["$vec"].Value = SqliteVectors.Quantize(item.Vec);
-            insert.ExecuteNonQuery();
+            ids.Add((long)insert.ExecuteScalar()!);
         }
 
+        MemoryTextIndex.Write(db, ids, text ?? []);
         transaction.Commit();
+    }
+
+    /// <summary>The memory ids in item order.</summary>
+    public static List<long> Ids(SqliteConnection db)
+    {
+        var ids = new List<long>();
+        using var command = Db.Command(db, "SELECT id FROM memories ORDER BY id");
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+
+        return ids;
     }
 
     public static List<(IndexItem Item, float Score)> Rank(SqliteConnection db, ModelSpec spec, float[] query, int k)
     {
-        SqliteVectors.Initialize(db, "memory_vectors", "vec", spec.Dim);
-        var scanK = SqliteVectors.ScanLimit(db, "SELECT 1 FROM memory_vectors WHERE model <> $model", spec, k);
+        SqliteVectors.Initialize(db, "memories", "vec", spec.Dim);
         using var command = Db.Command(
             db,
             $"""
             SELECT {ItemColumns}, s.distance
-            FROM vector_full_scan('memory_vectors', 'vec', $query{scanK}) AS s
-            CROSS JOIN memory_vectors AS m ON m.id = s.rowid
-            WHERE m.model = $model
+            FROM vector_full_scan('memories', 'vec', $query, $k) AS s
+            CROSS JOIN memories AS m ON m.id = s.rowid
             ORDER BY s.distance, m.id
             LIMIT $k
             """,
             ("$query", SqliteVectors.Quantize(query)),
-            ("$model", spec.Name),
             ("$k", Math.Max(0, k))
         );
         var hits = new List<(IndexItem, float)>();
@@ -142,31 +132,7 @@ internal static class MemoryVectors
         return hits;
     }
 
-    public static IndexItem? Find(SqliteConnection db, ModelSpec[] specs, string file, int line)
-    {
-        using var command = Db.Command(
-            db,
-            $"""
-            SELECT {ItemColumns} FROM memory_vectors AS m
-            WHERE m.model = $model AND m.file = $file AND m.line = $line
-            ORDER BY m.id LIMIT 1
-            """,
-            ("$model", ""), ("$file", file), ("$line", line)
-        );
-        foreach (var spec in specs)
-        {
-            command.Parameters["$model"].Value = spec.Name;
-            using var reader = command.ExecuteReader();
-            if (reader.Read())
-            {
-                return ReadItem(reader);
-            }
-        }
-
-        return null;
-    }
-
-    private static IndexItem ReadItem(SqliteDataReader reader)
+    internal static IndexItem ReadItem(SqliteDataReader reader)
     {
         return new IndexItem
         {

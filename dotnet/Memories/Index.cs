@@ -55,7 +55,9 @@ internal static class Index
 
         var path = SearchDatabase.PathFor(root);
         using var db = SearchDatabase.Open(root, true);
+        SearchDatabase.UseModel(db, spec);
         var persisted = MemoryVectors.Load(db, spec);
+        var fullText = MemoryTextIndex.Text(root, docs);
         var reusable = BuildReusable(persisted ?? LoadLegacy(PathFor(root, spec)), spec);
 
         var items = new List<IndexItem>(docs.Count);
@@ -120,6 +122,13 @@ internal static class Index
 
         if (pending.Count == 0 && persisted is not null && SameItems(persisted.Items, items))
         {
+            // A note's body is full text only, so it can change while every item stays the same.
+            using (var transaction = db.BeginTransaction())
+            {
+                MemoryTextIndex.Write(db, MemoryVectors.Ids(db), fullText);
+                transaction.Commit();
+            }
+
             sw.Stop();
             Console.Error.WriteLine($"memories unchanged ({items.Count}) -> {path}");
             return 0;
@@ -133,7 +142,7 @@ internal static class Index
             Items = items,
         };
 
-        MemoryVectors.Replace(db, spec, index);
+        MemoryVectors.Replace(db, spec, index, fullText);
 
         sw.Stop();
         Console.Error.WriteLine(
@@ -236,7 +245,7 @@ internal static class Index
 
     public static int Search(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         bool json,
@@ -245,7 +254,7 @@ internal static class Index
         bool lexical = false
     )
     {
-        var hits = Hits(root, specs, query, k, embedders, lexical);
+        var hits = Hits(root, spec, query, k, embedders, lexical);
         if (hits is null)
         {
             return 1;
@@ -289,12 +298,12 @@ internal static class Index
     }
 
     /// <summary>
-    ///     The top k memories: one model's cosines, or the RRF fusion of each leg's top 3k (with legs). With
-    ///     <paramref name="lexical" /> the BM25 ranking of title, description, hook and body is one more leg.
+    ///     The top k memories: the model's cosines, or with <paramref name="lexical" /> their RRF fusion (with legs)
+    ///     with the BM25 ranking of title, description, hook and body, each leg's top 3k.
     /// </summary>
     public static List<(IndexItem Item, float Score, List<RankFusion.Leg>? Legs)>? Hits(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         Dictionary<ModelSpec, Task<Embedder>> embedders,
@@ -304,53 +313,32 @@ internal static class Index
         var text = lexical ? MemoryTextIndex.Search(root, query, 3 * k) : [];
         using var db = SearchDatabase.Exists(root) ? SearchDatabase.Open(root, false, 200) : null;
         using var transaction = db?.BeginTransaction(deferred: true);
-        if (specs.Length == 1 && text.Count == 0)
+        if (text.Count == 0)
         {
-            return Rank(db, specs[0], query, k, embedders)
+            return Rank(db, spec, query, k, embedders)
                 ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null))
                 .ToList();
         }
 
         var fused = new RankFusion<(string File, int Line, string Hash), IndexItem>();
-        var legs = 0;
-
-        foreach (var spec in specs)
-        {
-            var hits = Rank(db, spec, query, 3 * k, embedders);
-            if (hits is null)
-            {
-                continue;
-            }
-
-            legs++;
-
-            for (var rank = 1; rank <= hits.Count; rank++)
-            {
-                var (item, score) = hits[rank - 1];
-                var key = (item.File, item.Line, item.TextHash);
-                fused.Add(key, item, spec.Key, score, rank, 1f);
-            }
-        }
-
-        if (legs == 0)
+        var hits = Rank(db, spec, query, 3 * k, embedders);
+        if (hits is null)
         {
             return null;
         }
 
-        if (text.Count > 0)
+        for (var rank = 1; rank <= hits.Count; rank++)
         {
-            // A full-text hit joins the fusion through the vector index's own item for that file and line.
-            for (var rank = 1; rank <= text.Count; rank++)
-            {
-                var (file, line, score) = text[rank - 1];
-                if (MemoryVectors.Find(db!, specs, file, line) is not { } item)
-                {
-                    continue;
-                }
+            var (item, score) = hits[rank - 1];
+            var key = (item.File, item.Line, item.TextHash);
+            fused.Add(key, item, spec.Key, score, rank, 1f);
+        }
 
-                var key = (item.File, item.Line, item.TextHash);
-                fused.Add(key, item, "fts", score, rank, RankFusion.LexicalWeight);
-            }
+        for (var rank = 1; rank <= text.Count; rank++)
+        {
+            var (item, score) = text[rank - 1];
+            var key = (item.File, item.Line, item.TextHash);
+            fused.Add(key, item, "fts", score, rank, RankFusion.LexicalWeight);
         }
 
         return fused

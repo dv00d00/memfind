@@ -12,7 +12,6 @@ internal static class ChatVectorContracts
     {
         var store = Path.Combine(root, "chat-vectors");
         var first = ModelSpec.Gemma;
-        var second = ModelSpec.Gemma2;
         using var db = SearchDatabase.Open(store, true);
         var transcript = Path.Combine(store, "rollout.jsonl");
         var legacy = Path.Combine(store, ".memfind", $"chats{first.Suffix}.vec");
@@ -25,7 +24,6 @@ internal static class ChatVectorContracts
         var initial = Prepare(null);
         Check(initial.Lines == 2 && initial.Length == Encoding.UTF8.GetByteCount(complete), "initial boundary");
         Publish(first, initial);
-        Publish(second, initial);
         var before = State(first);
         Check(before.FileSize > before.Length && before.ItemsCount == 1, "incomplete tail stays uncommitted");
         Check(ChatIndex.PlanFile(transcript, before) is null, "unchanged incomplete file is skipped");
@@ -40,7 +38,8 @@ internal static class ChatVectorContracts
         Publish(first, appended);
         var after = State(first);
         Check(after.Id == before.Id && after.Length == after.FileSize && after.ItemsCount == 2, "append updates one checkpoint");
-        Check(Stored(db, first, 2) == "résumé" && Stored(db, first, 3) == "unfinished", "append preserves both anchors");
+        Check(Stored(db, first, 2) == "résumé" && Stored(db, first, 3) == "unfinished" && Text("résumé") == 1 && Text("unfinished") == 1,
+            "append preserves both anchors and their full text");
 
         File.WriteAllText(transcript, header + "\n" + Message(new string('r', 200)) + "\n");
         var rewritten = Prepare(after);
@@ -59,15 +58,14 @@ internal static class ChatVectorContracts
 
         Publish(first, rewritten);
         Check(State(first).ItemsCount == 1 && Stored(db, first, 3) == null, "replacement drops old anchors");
-        Check(Stored(db, second, 2) == "résumé", "replacement is model-scoped");
+        Check(Text(new string('r', 200)) == 1 && Text("résumé") == 0 && Text("unfinished") == 0, "replacement rewrites the full text");
 
         var rebuilt = Prepare(null);
         ChatIndex.Publish(db, first, false, TranscriptSources.Codex, true, [], [rebuilt], Vectors(first, 1));
         Check(!ChatIndex.LoadState(store, first).IncludeAgents, "rebuild commits config with replacement");
-        Check(ChatIndex.LoadState(store, second).IncludeAgents, "rebuild leaves the other model config intact");
         File.Delete(transcript);
         ChatIndex.Publish(db, first, false, TranscriptSources.Codex, false, [State(first).Id], [], []);
-        Check(!ChatIndex.Ready(db, first) && ChatIndex.Ready(db, second), "deletion is model-scoped");
+        Check(!ChatIndex.Ready(db, first) && Text(new string('r', 200)) == 0, "deletion drops vectors and full text");
         Check(File.ReadAllText(legacy) == "broken old vector file", "legacy sidecar was ignored");
 
         File.WriteAllText(transcript, complete + Message("next active turn"));
@@ -91,6 +89,8 @@ internal static class ChatVectorContracts
 
         ChatFileState State(ModelSpec spec) => ChatIndex.LoadState(store, spec).Files.Single();
 
+        int Text(string word) => ChatTextIndex.Search(store, word, 10).Count;
+
         void Publish(ModelSpec spec, ChatIndex.PreparedChatFile file)
             => ChatIndex.Publish(db, spec, true, TranscriptSources.Codex, false, [], [file], Vectors(spec, file.Items.Count));
     }
@@ -108,10 +108,10 @@ internal static class ChatVectorContracts
 
     private static string? Stored(SqliteConnection db, ModelSpec spec, long line)
         => Db.Scalar(db, """
-                         SELECT r.preview FROM chat_vectors r
-                         JOIN chat_vector_files f ON f.id = r.file_id
-                         WHERE f.model = $model AND r.line = $line
-                         """, ("$model", spec.Name), ("$line", line)) as string;
+                         SELECT r.preview FROM chats r
+                         JOIN chat_files f ON f.id = r.file_id
+                         WHERE r.line = $line
+                         """, ("$line", line)) as string;
 
     private static string Message(string text) =>
         $$$"""{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"{{{text}}}"}]}}""";

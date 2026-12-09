@@ -154,26 +154,19 @@ internal static class CliContracts
         Check(Paths.Comparer.Equals(expanded, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), homeChild)),
             "store flag expands tilde and takes precedence over MEMFIND_STORE");
 
-        var fallback = Rows("Kubernetes readiness probes", "--memories", "--model", "gemma,gemma2", "--no-fts", "-k", "1").Single();
-        Check(Legs(fallback).Single().GetProperty("model").GetString() == "gemma", "Gemma-only fallback without a second model index");
-        Call(0, "index", "--memory-only", "--sources", "claude", "--model", "gemma,gemma2");
-        foreach (var model in new[] { "gemma", "gemma2" })
-        {
-            var solo = Rows("Kubernetes readiness probes", "--memories", "--model", model, "--no-fts", "-k", "1").Single();
-            Check(solo.GetProperty("file").GetString() == "kubernetes.md" && !solo.TryGetProperty("models", out _),
-                "single-model cosine hit");
-        }
-
-        var fused = Rows("Kubernetes readiness probes", "--memories", "--model", "gemma,gemma2", "--no-fts", "-k", "1").Single();
-        Check(Legs(fused).Select(leg => leg.GetProperty("model").GetString()).ToHashSet().SetEquals(["gemma", "gemma2"])
-            && Legs(fused).All(leg => leg.GetProperty("rank").GetInt32() == 1)
-            && fused.GetProperty("score").GetDouble() == Math.Round(2d / 61d, 4), "both model legs fuse at rank one");
-        var hybrid = Rows("Kubernetes readiness probes", "--memories", "--model", "gemma,gemma2", "-k", "1").Single();
-        Check(Legs(hybrid).Select(leg => leg.GetProperty("model").GetString()).ToHashSet().SetEquals(["gemma", "gemma2", "fts"]),
-            "BM25 joins both model legs");
+        Call(2, "bread", "--model", "gemma,gemma2");
+        Call(2, "index", "--memory-only", "--model", "gemma,gemma");
+        Call(0, "index", "--memory-only", "--sources", "claude");
+        var solo = Rows("Kubernetes readiness probes", "--memories", "--no-fts", "-k", "1").Single();
+        Check(solo.GetProperty("file").GetString() == "kubernetes.md" && !solo.TryGetProperty("models", out _),
+            "single-model cosine hit");
+        var hybrid = Rows("Kubernetes readiness probes", "--memories", "-k", "1").Single();
+        Check(Legs(hybrid).Select(leg => leg.GetProperty("model").GetString()).ToHashSet().SetEquals(["gemma", "fts"])
+            && Legs(hybrid).All(leg => leg.GetProperty("rank").GetInt32() == 1)
+            && hybrid.GetProperty("score").GetDouble() == Math.Round(1.25d / 61d, 4), "BM25 fuses with the model leg at rank one");
         Check(!Directory.EnumerateFiles(Path.Combine(store,".memfind")).Any(p =>
             p.EndsWith(".vec") || p.EndsWith(".meta.jsonl") || p.EndsWith(".state.json") || p.EndsWith(".json")), "SQLite-only index");
-        Console.WriteLine("PASS: CLI paths, fallback, source switching, memory edits, transcript updates, anchors and model fusion");
+        Console.WriteLine("PASS: CLI paths, fallback, source switching, memory edits, transcript updates, anchors and full-text fusion");
 
         string Folder(string path) => Directory.CreateDirectory(Path.Combine(root, path)).FullName;
         void CheckCount(string name, int expected) => Check(Rows("stats").Single().GetProperty(name).GetInt32() == expected, name);

@@ -177,8 +177,8 @@ internal static class ContextHook
             }
 
             // With --fts the BM25 leg only reorders: a hit still needs a model cosine above its floor.
-            var memories = Index.Hits(store, specs, query, Candidates, embedders, lexical) ?? [];
-            var chats = ChatIndex.Hits(store, specs, query, Candidates, embedders, lexical) ?? [];
+            var memories = Index.Hits(store, specs[0], query, Candidates, embedders, lexical) ?? [];
+            var chats = ChatIndex.Hits(store, specs[0], query, Candidates, embedders, lexical) ?? [];
             return BuildContext(evt, memories, chats, specs, recency, k);
         }
         finally

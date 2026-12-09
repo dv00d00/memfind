@@ -7,8 +7,8 @@ namespace MemFind.Search;
 /// <summary>The WAL database for model vectors, source anchors, full-text indexes and document collections.</summary>
 internal static class SearchDatabase
 {
-    /// <summary>Layout of memfind.db; older versioned databases are rebuilt by <c>index</c>.</summary>
-    public const int SchemaVersion = 4;
+    /// <summary>Layout of memfind.db; schemas 3 and 4 migrate in place, older ones are rebuilt by <c>index</c>.</summary>
+    public const int SchemaVersion = 5;
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
@@ -147,33 +147,48 @@ internal static class SearchDatabase
             return;
         }
 
-        if (version == 1)
+        if (version is 1 or 2)
         {
             Console.Error.WriteLine(
                 $"Rebuilding search index schema {version} for schema {SchemaVersion}."
             );
-            SqliteSchema.Apply(db, "search-v2-rebuild");
+            SqliteSchema.Apply(db, "search-v5-rebuild");
         }
 
-        // Some v2 stores predate the settings table; CREATE IF NOT EXISTS preserves their index.
-        SqliteSchema.Apply(db, "search-v2");
-        SqliteSchema.Apply(db, "memory-v3");
-        SqliteSchema.Apply(db, "chat-v3");
-        SqliteVectors.Load(db);
-        // Schema 3 and older stored float32 vectors.
-        var converted = Quantize(db, "memory_vectors", "vec")
-            + Quantize(db, "chat_vectors", "vec")
-            + Quantize(db, "doc_vec", "v");
-        SqliteSchema.Apply(db, "search-v4");
-        transaction.Commit();
-        if (converted > 0)
+        // Schema 3 stored float32 vectors; converted in place, they are copied at a quarter of the size.
+        if (version == 3)
         {
-            Vacuum(db);
+            Quantize(db, "memory_vectors", "vec");
+            Quantize(db, "chat_vectors", "vec");
+            Quantize(db, "doc_vec", "v");
+        }
+
+        if (version is 3 or 4)
+        {
+            Db.Exec(db, "ALTER TABLE doc_vec RENAME TO doc_vec_v4; DROP TABLE chat_files");
+        }
+
+        SqliteSchema.Apply(db, "search-v5");
+        SqliteVectors.Load(db);
+        if (version is 3 or 4)
+        {
+            SqliteSchema.Apply(
+                db,
+                "search-v5-migrate",
+                ("$model", ModelSpec.Default.Name),
+                ("$dim", ModelSpec.Default.Dim)
+            );
+        }
+
+        transaction.Commit();
+        if (version > 0)
+        {
+            Vacuum(db, version);
         }
     }
 
-    /// <summary>Best effort: the converted database is valid uncompacted, only slower to scan.</summary>
-    private static void Vacuum(SqliteConnection db)
+    /// <summary>Best effort: the migrated database is valid uncompacted, only larger and slower to scan.</summary>
+    private static void Vacuum(SqliteConnection db, long version)
     {
         var before = FileBytes(db);
         try
@@ -181,13 +196,59 @@ internal static class SearchDatabase
             Db.Exec(db, "VACUUM");
             Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
             Console.Error.WriteLine(
-                $"Compacted search index after int8 conversion: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB."
+                $"Compacted search index after schema {version} migration: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB."
             );
         }
         catch (SqliteException e)
         {
-            Console.Error.WriteLine($"Search index not compacted after int8 conversion: {e.Message}");
+            Console.Error.WriteLine($"Search index not compacted after schema {version} migration: {e.Message}");
         }
+    }
+
+    public static string? Setting(SqliteConnection db, string key)
+    {
+        return Db.Scalar(db, "SELECT value FROM settings WHERE key = $key", ("$key", key)) as string;
+    }
+
+    public static void Set(SqliteConnection db, string key, string value)
+    {
+        Db.Exec(db, "INSERT OR REPLACE INTO settings(key, value) VALUES ($key, $value)", ("$key", key), ("$value", value));
+    }
+
+    /// <summary>Whether the store's vectors are this model's.</summary>
+    public static bool HasModel(SqliteConnection db, ModelSpec spec)
+    {
+        return Setting(db, "model") == spec.Name && Setting(db, "dim") == spec.Dim.ToString();
+    }
+
+    /// <summary>
+    ///     Makes <paramref name="spec" /> the store's model. Vectors of another model are dropped with the chat state,
+    ///     so the memory, chat and document indexes are all built again. The model is written last: a run cut short
+    ///     drops them again next time.
+    /// </summary>
+    public static void UseModel(SqliteConnection db, ModelSpec spec)
+    {
+        if (HasModel(db, spec))
+        {
+            return;
+        }
+
+        if (Setting(db, "model") is { } model)
+        {
+            Console.Error.WriteLine($"search index was built with model={model} — rebuilding for {spec.Name}");
+            Db.Exec(db, """
+                INSERT INTO memory_fts(memory_fts) VALUES ('delete-all');
+                DELETE FROM memories;
+                INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
+                DELETE FROM chats;
+                DELETE FROM chat_files;
+                DELETE FROM doc_vec;
+                DELETE FROM settings WHERE key IN ('include_agents', 'sources', 'built_at');
+                """);
+        }
+
+        Set(db, "dim", spec.Dim.ToString());
+        Set(db, "model", spec.Name);
     }
 
     private static long FileBytes(SqliteConnection db)
@@ -200,12 +261,12 @@ internal static class SearchDatabase
         long converted = 0;
         using var select = Db.Command(
             db,
-            $"SELECT id, {column} FROM {table} WHERE id > $after ORDER BY id LIMIT 1024",
+            $"SELECT rowid, {column} FROM {table} WHERE rowid > $after ORDER BY rowid LIMIT 1024",
             ("$after", 0L)
         );
         using var update = Db.Command(
             db,
-            $"UPDATE {table} SET {column} = $v WHERE id = $id",
+            $"UPDATE {table} SET {column} = $v WHERE rowid = $id",
             ("$v", Array.Empty<byte>()),
             ("$id", 0L)
         );

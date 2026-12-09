@@ -22,7 +22,7 @@ internal sealed class ChatItem
     public string Session = "";
     public string Source = "";
 
-    /// <summary>The whole chunk; kept only by a parse without an embedder (the full-text index).</summary>
+    /// <summary>The whole chunk, for the full-text index.</summary>
     public string Text = "";
 
     public int[] Tokens = [];

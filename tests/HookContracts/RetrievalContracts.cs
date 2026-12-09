@@ -11,88 +11,66 @@ internal static class RetrievalContracts
 {
     public static void Run(string root)
     {
-        var first = ModelSpec.Gemma;
-        var second = ModelSpec.Gemma2;
-        Embedder.QueryVectors.Add(first, Vector(first, 1f));
-        Embedder.QueryVectors.Add(second, Vector(second, 1f));
+        var spec = ModelSpec.Gemma;
+        Embedder.QueryVectors.Add(spec, Vector(spec, 1f));
         try
         {
             var embedders = new Dictionary<ModelSpec, Task<Embedder>>();
-            Memories(Path.Combine(root, "retrieval-memories"), first, second, embedders);
-            Chats(Path.Combine(root, "retrieval-chats"), first, second, embedders);
-            Documents(Path.Combine(root, "retrieval-docs"), first, embedders);
+            Memories(Path.Combine(root, "retrieval-memories"), spec, embedders);
+            Chats(Path.Combine(root, "retrieval-chats"), spec, embedders);
+            Documents(Path.Combine(root, "retrieval-docs"), spec, embedders);
         }
         finally
         {
-            Embedder.QueryVectors.Remove(first);
-            Embedder.QueryVectors.Remove(second);
+            Embedder.QueryVectors.Remove(spec);
         }
     }
 
     private static void Memories(
         string root,
-        ModelSpec first,
-        ModelSpec second,
+        ModelSpec spec,
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
         Write(
-            first,
+            [("first title", ""), ("old title", "claimdate")],
             Item("z.md", "same", "first title", .9f),
             Item("m.md", "old", "old title", .8f)
         );
-        Write(
-            second,
-            Item("m.md", "new", "new title", .95f),
-            Item("z.md", "same", "second title", .8f)
-        );
-        using (var db = SearchDatabase.Open(root, true))
-        {
-            Db.Exec(
-                db,
-                "INSERT INTO memory_rows(id, file, line) VALUES (1, 'stale.md', 7), (2, 'm.md', 7)"
-            );
-            Db.Exec(
-                db,
-                "INSERT INTO memory_fts(rowid, title, body) VALUES (1, 'claimdate', ''), (2, '', 'claimdate')"
-            );
-        }
 
-        var single = Index.Hits(root, [first], "claimdate", 1, embedders)!.Single();
+        var single = Index.Hits(root, spec, "claimdate", 1, embedders)!.Single();
         Check(
-            single.Item.File == "z.md" && MathF.Abs(single.Score - Cosine(first, .9f)) < 1e-6f && single.Legs is null,
+            single.Item.File == "z.md" && MathF.Abs(single.Score - Cosine(spec, .9f)) < 1e-6f && single.Legs is null,
             "one memory vector reports its cosine"
         );
-        var hits = Index.Hits(root, [first, second], "claimdate", 4, embedders, true)!;
+        var hits = Index.Hits(root, spec, "claimdate", 2, embedders, true)!;
         Check(
-            hits.Select(hit => hit.Item.TextHash).SequenceEqual(new[] { "same", "old", "new" }),
+            hits.Select(hit => hit.Item.TextHash).SequenceEqual(new[] { "old", "same" }),
             "memory fusion uses file, line and hash"
         );
         var both = hits[0];
         Check(
-            both.Item.Title == "first title"
-                && both.Score == 1f / 61f + 1f / 62f
-                && both.Legs is [var firstLeg, var secondLeg]
-                && firstLeg.Model == first.Key && firstLeg.Rank == 1 && MathF.Abs(firstLeg.Score - Cosine(first, .9f)) < 1e-6f
-                && secondLeg.Model == second.Key && secondLeg.Rank == 2 && MathF.Abs(secondLeg.Score - Cosine(second, .8f)) < 1e-6f,
-            "memory fusion keeps the first payload and ordered leg scores"
-        );
-        var lexical = hits[1];
-        Check(
-            lexical.Score == 1f / 62f + RankFusion.LexicalWeight / 62f
-                && lexical.Legs![1] is { Model: "fts", Rank: 2 },
-            "unresolved memory FTS hits leave their original ranks"
+            both.Item.Title == "old title"
+                && both.Score == 1f / 62f + RankFusion.LexicalWeight / 61f
+                && both.Legs is [var dense, var lexical]
+                && dense.Model == spec.Key && dense.Rank == 2 && MathF.Abs(dense.Score - Cosine(spec, .8f)) < 1e-6f
+                && lexical.Model == "fts" && lexical.Rank == 1,
+            "memory fusion keeps the vector payload and ordered leg scores"
         );
 
         Write(
-            first,
+            null,
             Item("z.md", "same", "first stored", .9f),
             Item("a.md", "tie", "second stored", .9f)
         );
         Check(
-            Index.Hits(root, [first], "claimdate", 1, embedders)!.Single().Item.File == "z.md"
-                && Index.Stats(root, first) == (2, first.Name, 2L * first.Dim),
-            "memory vector replacement preserves tie order and per-model stats"
+            Index.Hits(root, spec, "claimdate", 1, embedders)!.Single().Item.File == "z.md"
+                && Index.Stats(root, spec) == (2, spec.Name, 2L * spec.Dim),
+            "memory vector replacement preserves tie order and stats"
+        );
+        Check(
+            Index.Hits(root, spec, "claimdate", 2, embedders, true)!.All(hit => hit.Legs is null),
+            "memory replacement without full text leaves no stale full-text rows"
         );
 
         using (var db = SearchDatabase.Open(root, true))
@@ -100,7 +78,7 @@ internal static class RetrievalContracts
             Db.Exec(
                 db,
                 """
-                CREATE TRIGGER reject_memory_replacement BEFORE INSERT ON memory_vectors
+                CREATE TRIGGER reject_memory_replacement BEFORE INSERT ON memories
                 WHEN NEW.file = 'reject.md'
                 BEGIN
                     SELECT RAISE(ABORT, 'reject memory row');
@@ -113,7 +91,7 @@ internal static class RetrievalContracts
         try
         {
             Write(
-                first,
+                [("transient", "claimdate"), ("rejected", "claimdate")],
                 Item("transient.md", "transient", "must roll back", 1f),
                 Item("reject.md", "reject", "rejected insert", 1f)
             );
@@ -125,13 +103,12 @@ internal static class RetrievalContracts
 
         Check(
             rejected
-                && Index.Hits(root, [first], "claimdate", 2, embedders)!.Select(hit => hit.Item.File)
-                    .SequenceEqual(new[] { "z.md", "a.md" })
-                && Index.Stats(root, second).Count == 2,
-            "a failed memory replacement rolls back its partial insert and leaves the other model alone"
+                && Index.Hits(root, spec, "claimdate", 2, embedders, true)!.Select(hit => (hit.Item.File, hit.Legs))
+                    .SequenceEqual(new[] { ("z.md", (List<RankFusion.Leg>?)null), ("a.md", null) }),
+            "a failed memory replacement rolls back its partial insert and its full text"
         );
 
-        void Write(ModelSpec spec, params IndexItem[] items)
+        void Write(List<(string Title, string Body)>? text, params IndexItem[] items)
         {
             foreach (var item in items)
             {
@@ -144,7 +121,8 @@ internal static class RetrievalContracts
             MemoryVectors.Replace(
                 db,
                 spec,
-                new IndexFile { Model = spec.Name, Dim = spec.Dim, Items = [.. items] }
+                new IndexFile { Model = spec.Name, Dim = spec.Dim, Items = [.. items] },
+                text
             );
         }
 
@@ -163,64 +141,53 @@ internal static class RetrievalContracts
 
     private static void Chats(
         string root,
-        ModelSpec first,
-        ModelSpec second,
+        ModelSpec spec,
         Dictionary<ModelSpec, Task<Embedder>> embedders
     )
     {
-        Write(first, (20, 1, "first twenty", .9f), (10, 1, "first ten", .8f));
-        Write(second, (10, 1, "second ten", .9f), (20, 1, "second twenty", .8f));
         using (var db = SearchDatabase.Open(root, true))
         {
-            Db.Exec(
-                db,
-                "INSERT INTO chat_rows VALUES (1, 'chat.jsonl', 20, 2, 'codex', 'session', '', 'user', '', 'uuid', 'lexical preview')"
-            );
-            Db.Exec(db, "INSERT INTO chat_fts(rowid, text) VALUES (1, 'claimdate')");
-        }
-
-        var single = ChatIndex.Hits(root, [first], "claimdate", 1, embedders)!.Single();
-        Check(
-            single.Row.Line == 20 && MathF.Abs(single.Score - Cosine(first, .9f)) < 1e-6f && single.Legs is null,
-            "one chat vector reports its cosine"
-        );
-        var hits = ChatIndex.Hits(root, [first, second], "claimdate", 3, embedders, true)!;
-        Check(
-            hits.Select(hit => (hit.Row.Line, hit.Row.Chunk))
-                .SequenceEqual(new[] { (10L, 1), (20L, 1), (20L, 2) }),
-            "chat ties use path and line and lexical-only chunks retain their identity"
-        );
-        Check(
-            hits[0].Row.Text == "first ten"
-                && hits[0].Score == hits[1].Score
-                && hits[0].Legs is [{ Rank: 2 } firstLeg, { Rank: 1 } secondLeg]
-                && firstLeg.Model == first.Key && MathF.Abs(firstLeg.Score - Cosine(first, .8f)) < 1e-6f
-                && secondLeg.Model == second.Key && MathF.Abs(secondLeg.Score - Cosine(second, .9f)) < 1e-6f,
-            "chat fusion keeps the first payload and ordered leg scores"
-        );
-        Check(
-            hits[2].Legs!.Single() is { Model: "fts", Rank: 1 }
-                && hits[2].Row.Text == "lexical preview",
-            "chat FTS can contribute a distinct chunk"
-        );
-
-        void Write(ModelSpec spec, params (int Line, int Chunk, string Text, float Score)[] items)
-        {
-            using var db = SearchDatabase.Open(root, true);
+            var items = new (int Line, int Chunk, string Preview, float Score, string Text)[]
+            {
+                (20, 1, "first twenty", .9f, ""),
+                (10, 1, "first ten", .8f, ""),
+                (20, 2, "lexical preview", .1f, "claimdate"),
+            };
             var rows = new List<ChatItem>();
             var vectors = new float[items.Length * spec.Dim];
             for (var i = 0; i < items.Length; i++)
             {
-                var (line, chunk, text, score) = items[i];
+                var (line, chunk, preview, score, text) = items[i];
                 vectors[i * spec.Dim] = score;
                 vectors[i * spec.Dim + 1] = MathF.Sqrt(1 - score * score);
-                rows.Add(new ChatItem { Line = line, Chunk = chunk, Preview = text });
+                rows.Add(new ChatItem { Line = line, Chunk = chunk, Preview = preview, Text = text });
             }
 
             var work = new ChatIndex.ChatFileWork("chat.jsonl", null, 0, 0, 0, "", false);
             var file = new ChatIndex.PreparedChatFile(work, 0, 0, [], rows);
             ChatIndex.Publish(db, spec, true, TranscriptSources.All, false, [], [file], vectors);
         }
+
+        var single = ChatIndex.Hits(root, spec, "claimdate", 1, embedders)!.Single();
+        Check(
+            single.Row.Line == 20 && single.Row.Chunk == 1 && MathF.Abs(single.Score - Cosine(spec, .9f)) < 1e-6f
+                && single.Legs is null,
+            "one chat vector reports its cosine"
+        );
+        var hits = ChatIndex.Hits(root, spec, "claimdate", 3, embedders, true)!;
+        Check(
+            hits.Select(hit => (hit.Row.Line, hit.Row.Chunk))
+                .SequenceEqual(new[] { (20L, 2), (20L, 1), (10L, 1) }),
+            "chat fusion keys chunks of one line apart"
+        );
+        Check(
+            hits[0].Row.Text == "lexical preview"
+                && hits[0].Score == 1f / 63f + RankFusion.LexicalWeight / 61f
+                && hits[0].Legs is [{ Rank: 3 } dense, { Model: "fts", Rank: 1 }]
+                && dense.Model == spec.Key && MathF.Abs(dense.Score - Cosine(spec, .1f)) < 1e-6f
+                && hits[1].Legs!.Single() is { Rank: 1 } top && top.Model == spec.Key,
+            "chat FTS lifts its own chunk with ordered leg scores"
+        );
     }
 
     private static void Documents(
@@ -247,32 +214,40 @@ internal static class RetrievalContracts
                     ("$id", id),
                     ("$text", text)
                 );
-                var v = SqliteVectors.Quantize(Vector(spec, 1f / id));
+            }
+        }
+
+        var single = DocIndex.Hits(root, spec, "claimdate", 1, "spec", true, embedders)!.Single();
+        Check(
+            single.Id == 5 && single.Score > 0f && single.Legs is null,
+            "one document FTS leg reports BM25"
+        );
+
+        using (var db = SearchDatabase.Open(root, true))
+        {
+            SearchDatabase.UseModel(db, spec);
+            for (var id = 1; id <= 5; id++)
+            {
                 Db.Exec(
                     db,
-                    "INSERT INTO doc_vec(model, passage_id, v) VALUES ($m, $id, $v)",
-                    ("$m", spec.Name),
+                    "INSERT INTO doc_vec(passage_id, v) VALUES ($id, $v)",
                     ("$id", id),
-                    ("$v", v)
+                    ("$v", SqliteVectors.Quantize(Vector(spec, 1f / id)))
                 );
             }
+
             // A global top-60 followed by a collection filter would lose the fifth eligible passage.
             var closer = SqliteVectors.Quantize(Vector(spec, 1f));
             for (var id = 100; id < 165; id++)
             {
                 Db.Exec(db, """
                     INSERT INTO doc_passages VALUES($id, 2, 'other', 1, 1, '', 'other', '');
-                    INSERT INTO doc_vec(model,passage_id,v) VALUES($m,$id,$v)
-                    """, ("$id",id), ("$m",spec.Name), ("$v",closer));
+                    INSERT INTO doc_vec(passage_id, v) VALUES($id, $v)
+                    """, ("$id", id), ("$v", closer));
             }
         }
 
-        var single = DocIndex.Hits(root, [], "claimdate", 1, "spec", true, embedders)!.Single();
-        Check(
-            single.Id == 5 && single.Score > 0f && single.Legs is null,
-            "one document FTS leg reports BM25"
-        );
-        var hit = DocIndex.Hits(root, [spec], "claimdate", 1, "spec", true, embedders)!.Single();
+        var hit = DocIndex.Hits(root, spec, "claimdate", 1, "spec", true, embedders)!.Single();
         Check(
             hit.Id == 5
                 && hit.Score == 1f / 65f + RankFusion.LexicalWeight / 61f
@@ -281,6 +256,8 @@ internal static class RetrievalContracts
                 && lexical == new RankFusion.Leg("fts", single.Score, 1),
             $"expected document 5 with vector rank 5 and FTS rank 1, got {hit.Id}, {hit.Score}, {string.Join(',',hit.Legs ?? [])}"
         );
+        var all = DocIndex.Hits(root, spec, "claimdate", 1, null, false, embedders)!.Single();
+        Check(all.Score > .99f && all.Legs is null, "a search across collections keeps the closest vectors");
     }
 
     private static float[] Vector(ModelSpec spec, float first)

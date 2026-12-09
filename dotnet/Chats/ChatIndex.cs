@@ -25,30 +25,24 @@ internal static class ChatIndex
 
     private static ChatState LoadState(SqliteConnection db, ModelSpec spec)
     {
-        ChatState state;
-        using (var command = Db.Command(db, """
-            SELECT dim, include_agents, sources FROM chat_vector_models WHERE model = $model
-            """, ("$model", spec.Name)))
-        using (var reader = command.ExecuteReader())
+        if (!SearchDatabase.HasModel(db, spec)
+            || SearchDatabase.Setting(db, "include_agents") is not { } agents
+            || SearchDatabase.Setting(db, "sources") is not { } sources)
         {
-            if (!reader.Read())
-            {
-                return new ChatState();
-            }
-
-            state = new ChatState
-            {
-                Model = spec.Name,
-                Dim = reader.GetInt32(0),
-                IncludeAgents = reader.GetBoolean(1),
-                Sources = (TranscriptSources)reader.GetInt32(2),
-            };
+            return new ChatState();
         }
 
+        var state = new ChatState
+        {
+            Model = spec.Name,
+            Dim = spec.Dim,
+            IncludeAgents = agents == "1",
+            Sources = (TranscriptSources)int.Parse(sources),
+        };
         using var files = Db.Command(db, """
             SELECT id, path, file_size, length, lines, last_write, prefix_hash, items_count
-            FROM chat_vector_files WHERE model = $model ORDER BY id
-            """, ("$model", spec.Name));
+            FROM chat_files ORDER BY id
+            """);
         using var rows = files.ExecuteReader();
         while (rows.Read())
         {
@@ -80,13 +74,8 @@ internal static class ChatIndex
 
     public static bool Ready(SqliteConnection db, ModelSpec spec)
     {
-        return SearchDatabase.Ready(db) && (long)Db.Scalar(db, """
-            SELECT EXISTS (
-                SELECT 1 FROM chat_vector_files f
-                JOIN chat_vector_models m ON m.model = f.model
-                WHERE f.model = $model AND m.dim = $dim AND f.items_count > 0
-            )
-            """, ("$model", spec.Name), ("$dim", spec.Dim))! != 0;
+        return SearchDatabase.Ready(db) && SearchDatabase.HasModel(db, spec)
+            && (long)Db.Scalar(db, "SELECT EXISTS (SELECT 1 FROM chat_files WHERE items_count > 0)")! != 0;
     }
 
     public static (long Items, long VectorBytes) Stats(string root, ModelSpec spec)
@@ -97,16 +86,12 @@ internal static class ChatIndex
         }
 
         using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
-        if (!SearchDatabase.Ready(db))
+        if (!SearchDatabase.Ready(db) || !SearchDatabase.HasModel(db, spec))
         {
             return (0, 0);
         }
 
-        var items = (long)Db.Scalar(db, """
-            SELECT COALESCE(SUM(f.items_count), 0) FROM chat_vector_files f
-            JOIN chat_vector_models m ON m.model = f.model
-            WHERE f.model = $model AND m.dim = $dim
-            """, ("$model", spec.Name), ("$dim", spec.Dim))!;
+        var items = (long)Db.Scalar(db, "SELECT COALESCE(SUM(items_count), 0) FROM chat_files")!;
         return (items, items * spec.Dim);
     }
 
@@ -138,6 +123,7 @@ internal static class ChatIndex
 
         var total = Stopwatch.StartNew();
         using var db = SearchDatabase.Open(root, true);
+        SearchDatabase.UseModel(db, spec);
         var state = LoadState(db, spec);
         if (state.Model.Length > 0 && (state.Dim != spec.Dim
             || state.IncludeAgents != includeAgents || state.Sources != sources))
@@ -216,6 +202,7 @@ internal static class ChatIndex
         if (rebuild || state.Model.Length == 0 || results.Length > 0 || removed.Count > 0)
         {
             Publish(db, spec, includeAgents, sources, rebuild, removed, results, vectors);
+            Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
         }
 
         var totalItems = (rebuild ? 0 : known.Values.Where(file => present.Contains(file.Path)).Sum(file => (long)file.ItemsCount))
@@ -414,35 +401,37 @@ internal static class ChatIndex
         }
 
         using var tx = db.BeginTransaction();
+        SearchDatabase.UseModel(db, spec);
         if (rebuild)
         {
             Db.Exec(db, """
-                DELETE FROM chat_vectors WHERE file_id IN (
-                    SELECT id FROM chat_vector_files WHERE model = $model
-                )
-                """, ("$model", spec.Name));
-            Db.Exec(db, "DELETE FROM chat_vector_files WHERE model = $model", ("$model", spec.Name));
+                INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
+                DELETE FROM chats;
+                DELETE FROM chat_files;
+                """);
         }
 
         foreach (var id in removed)
         {
-            Db.Exec(db, "DELETE FROM chat_vectors WHERE file_id = $id", ("$id", id));
-            Db.Exec(db, "DELETE FROM chat_vector_files WHERE id = $id", ("$id", id));
+            Drop(db, id);
+            Db.Exec(db, "DELETE FROM chat_files WHERE id = $id", ("$id", id));
         }
 
-        Db.Exec(db, """
-            INSERT INTO chat_vector_models(model, dim, include_agents, sources) VALUES ($model, $dim, $agents, $sources)
-            ON CONFLICT(model) DO UPDATE SET dim = excluded.dim, include_agents = excluded.include_agents, sources = excluded.sources
-            """, ("$model", spec.Name), ("$dim", spec.Dim), ("$agents", includeAgents), ("$sources", (int)sources));
+        SearchDatabase.Set(db, "include_agents", includeAgents ? "1" : "0");
+        SearchDatabase.Set(db, "sources", ((int)sources).ToString());
 
         using var insert = Db.Command(db, """
-            INSERT INTO chat_vectors(file_id, line, chunk, source, session, cwd, role, ts, uuid, preview, vec)
+            INSERT INTO chats(file_id, line, chunk, source, session, cwd, role, ts, uuid, preview, vec)
             VALUES ($id, $line, $chunk, $source, $session, $cwd, $role, $ts, $uuid, $preview, $vec)
+            RETURNING id
             """,
             ("$id", 0L), ("$line", 0L), ("$chunk", 0), ("$source", ""), ("$session", ""), ("$cwd", ""),
             ("$role", ""), ("$ts", ""), ("$uuid", ""), ("$preview", ""), ("$vec", Array.Empty<byte>()));
         insert.Transaction = tx;
         insert.Prepare();
+        using var fts = Db.Command(db, "INSERT INTO chat_fts(rowid, text) VALUES ($id, $text)", ("$id", 0L), ("$text", ""));
+        fts.Transaction = tx;
+        fts.Prepare();
         var bytes = new byte[spec.Dim];
         insert.Parameters["$vec"].Value = bytes;
         var offset = 0;
@@ -453,17 +442,17 @@ internal static class ChatIndex
             var old = work.Old;
             if (old != null && work.From == 0)
             {
-                Db.Exec(db, "DELETE FROM chat_vectors WHERE file_id = $id", ("$id", old.Id));
+                Drop(db, old.Id);
             }
 
             var count = file.Items.Count + (work.From > 0 ? old!.ItemsCount : 0);
             var id = (long)Db.Scalar(db, """
-                INSERT INTO chat_vector_files(id, model, path, file_size, length, lines, last_write, prefix_hash, items_count)
-                VALUES ($id, $model, $path, $size, $length, $lines, $stamp, $hash, $count)
+                INSERT INTO chat_files(id, path, file_size, length, lines, last_write, prefix_hash, items_count)
+                VALUES ($id, $path, $size, $length, $lines, $stamp, $hash, $count)
                 ON CONFLICT(id) DO UPDATE SET path = excluded.path, file_size = excluded.file_size, length = excluded.length,
                     lines = excluded.lines, last_write = excluded.last_write, prefix_hash = excluded.prefix_hash, items_count = excluded.items_count
                 RETURNING id
-                """, ("$id", old?.Id), ("$model", spec.Name), ("$path", work.Path), ("$size", work.Size),
+                """, ("$id", old?.Id), ("$path", work.Path), ("$size", work.Size),
                 ("$length", file.Length), ("$lines", file.Lines), ("$stamp", work.LastWrite),
                 ("$hash", file.PrefixHash), ("$count", count))!;
             insert.Parameters["$id"].Value = id;
@@ -479,12 +468,20 @@ internal static class ChatIndex
                 insert.Parameters["$uuid"].Value = item.Uuid;
                 insert.Parameters["$preview"].Value = item.Preview;
                 SqliteVectors.Quantize(vectors.Slice(offset, spec.Dim), bytes);
-                insert.ExecuteNonQuery();
+                fts.Parameters["$id"].Value = (long)insert.ExecuteScalar()!;
+                fts.Parameters["$text"].Value = item.Text;
+                fts.ExecuteNonQuery();
                 offset += spec.Dim;
             }
         }
 
         tx.Commit();
+    }
+
+    private static void Drop(SqliteConnection db, long fileId)
+    {
+        Db.Exec(db, "DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chats WHERE file_id = $id)", ("$id", fileId));
+        Db.Exec(db, "DELETE FROM chats WHERE file_id = $id", ("$id", fileId));
     }
 
     private static List<Row>? Rows(
@@ -510,17 +507,15 @@ internal static class ChatIndex
 
         Embedder.Preload(embedders, spec);
         var q = Embedder.QueryVector(embedders, spec, query);
-        SqliteVectors.Initialize(db, "chat_vectors", "vec", spec.Dim);
-        var scanK = SqliteVectors.ScanLimit(db, "SELECT 1 FROM chat_vector_files WHERE model <> $model", spec, k);
-        using var command = Db.Command(db, $"""
+        SqliteVectors.Initialize(db, "chats", "vec", spec.Dim);
+        using var command = Db.Command(db, """
             SELECT v.distance, f.path, r.line, r.chunk, r.source, r.session, r.cwd, r.role, r.ts, r.uuid, r.preview
-            FROM vector_full_scan('chat_vectors', 'vec', $q{scanK}) v
-            CROSS JOIN chat_vectors r ON r.id = v.rowid
-            CROSS JOIN chat_vector_files f ON f.id = r.file_id
-            WHERE f.model = $model
+            FROM vector_full_scan('chats', 'vec', $q, $k) v
+            CROSS JOIN chats r ON r.id = v.rowid
+            CROSS JOIN chat_files f ON f.id = r.file_id
             ORDER BY v.distance, r.id
             LIMIT $k
-            """, ("$q", SqliteVectors.Quantize(q)), ("$model", spec.Name), ("$k", k));
+            """, ("$q", SqliteVectors.Quantize(q)), ("$k", k));
         using var reader = command.ExecuteReader();
         var rows = new List<Row>();
         while (reader.Read())
@@ -580,7 +575,7 @@ internal static class ChatIndex
 
     public static int Search(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         bool json,
@@ -589,7 +584,7 @@ internal static class ChatIndex
         bool lexical = false
     )
     {
-        var hits = Hits(root, specs, query, k, embedders, lexical);
+        var hits = Hits(root, spec, query, k, embedders, lexical);
         if (hits is null)
         {
             return 1;
@@ -625,13 +620,12 @@ internal static class ChatIndex
     }
 
     /// <summary>
-    ///     The top k chat items: one model's cosines, or the RRF fusion of each leg's top 3k (with legs). With
-    ///     <paramref name="lexical" /> the BM25 ranking of the full text is one more leg, weighted by
-    ///     RankFusion.LexicalWeight.
+    ///     The top k chat items: the model's cosines, or with <paramref name="lexical" /> their RRF fusion (with legs)
+    ///     with the BM25 ranking of the full text, each leg's top 3k, BM25 weighted by RankFusion.LexicalWeight.
     /// </summary>
     public static List<(Row Row, float Score, List<RankFusion.Leg>? Legs)>? Hits(
         string root,
-        ModelSpec[] specs,
+        ModelSpec spec,
         string query,
         int k,
         Dictionary<ModelSpec, Task<Embedder>> embedders,
@@ -639,37 +633,25 @@ internal static class ChatIndex
     )
     {
         var text = lexical ? ChatTextIndex.Search(root, query, 3 * k) : [];
-        if (specs.Length == 1 && text.Count == 0)
+        if (text.Count == 0)
         {
-            return Rows(root, specs[0], query, k, embedders)
+            return Rows(root, spec, query, k, embedders)
                 ?.Select(r => (r, r.Score, (List<RankFusion.Leg>?)null))
                 .ToList();
         }
 
         var fused = new RankFusion<(string Path, long Line, int Chunk), Row>();
-        var legs = 0;
-
-        foreach (var spec in specs)
-        {
-            var rows = Rows(root, spec, query, 3 * k, embedders);
-            if (rows is null)
-            {
-                continue;
-            }
-
-            legs++;
-
-            for (var rank = 1; rank <= rows.Count; rank++)
-            {
-                var row = rows[rank - 1];
-                var key = (row.Path, row.Line, row.Chunk);
-                fused.Add(key, row, spec.Key, row.Score, rank, 1f);
-            }
-        }
-
-        if (legs == 0)
+        var rows = Rows(root, spec, query, 3 * k, embedders);
+        if (rows is null)
         {
             return null;
+        }
+
+        for (var rank = 1; rank <= rows.Count; rank++)
+        {
+            var row = rows[rank - 1];
+            var key = (row.Path, row.Line, row.Chunk);
+            fused.Add(key, row, spec.Key, row.Score, rank, 1f);
         }
 
         for (var rank = 1; rank <= text.Count; rank++)

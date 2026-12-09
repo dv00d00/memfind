@@ -17,12 +17,12 @@ internal static class SqliteSchema
         return version;
     }
 
-    public static void Apply(SqliteConnection db, string script)
+    public static void Apply(SqliteConnection db, string script, params (string Name, object? Value)[] args)
     {
         using var stream =
             typeof(SqliteSchema).Assembly.GetManifestResourceStream($"MemFind.Sql.{script}.sql")
             ?? throw new InvalidOperationException($"Missing embedded SQLite script {script}");
         using var reader = new StreamReader(stream);
-        Db.Exec(db, reader.ReadToEnd());
+        Db.Exec(db, reader.ReadToEnd(), args);
     }
 }

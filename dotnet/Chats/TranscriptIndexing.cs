@@ -90,7 +90,7 @@ internal static class TranscriptIndexing
                             embedder.Spec.DocPrefix + chunk,
                             embedder.Spec.ChatMaxTokens
                         ),
-                    Text = embedder is null ? chunk : "",
+                    Text = chunk,
                 }
             );
         }
