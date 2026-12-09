@@ -109,7 +109,7 @@ internal static class SearchDatabase
                 DataSource = path,
                 // Readers open read-write too: a WAL reader may have to create the -shm index file.
                 Mode = write ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
-                Pooling = false,
+                Pooling = true,
                 DefaultTimeout = 30,
             }.ToString()
         );
