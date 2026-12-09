@@ -104,16 +104,7 @@ internal static class SearchDatabase
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, ".gitignore"), "*\n");
         }
 
-        var connection = new SqliteConnection(
-            new SqliteConnectionStringBuilder
-            {
-                DataSource = path,
-                // Readers open read-write too: a WAL reader may have to create the -shm index file.
-                Mode = write ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
-                Pooling = true,
-                DefaultTimeout = 30,
-            }.ToString()
-        );
+        var connection = new SqliteConnection(ConnectionString(path, write));
         try
         {
             connection.Open();
@@ -135,6 +126,25 @@ internal static class SearchDatabase
             connection.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Drops the store's idle pooled readers; ones in use are closed when returned.</summary>
+    public static void ClearPool(string root)
+    {
+        using var connection = new SqliteConnection(ConnectionString(PathFor(root), false));
+        SqliteConnection.ClearPool(connection);
+    }
+
+    private static string ConnectionString(string path, bool write)
+    {
+        return new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            // Readers open read-write too: a WAL reader may have to create the -shm index file.
+            Mode = write ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
+            Pooling = true,
+            DefaultTimeout = 30,
+        }.ToString();
     }
 
     internal static void PrepareSchema(SqliteConnection db)

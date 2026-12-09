@@ -33,6 +33,9 @@ internal sealed class Embedder : IDisposable
         "cufft64_12.dll",
     ];
 
+    [ThreadStatic]
+    private static Dictionary<ModelSpec, float[]>? _queryVectors;
+
     // Inputs of other modalities (EmbeddingGemma 2's image/video/audio features), fed as empty tensors.
     private readonly (string Name, int[] Dims)[] _emptyInputs;
     private readonly string[] _inputNames;
@@ -102,8 +105,11 @@ internal sealed class Embedder : IDisposable
     public int Dim => Spec.Dim;
     public int IntraOpThreads { get; }
 
-    /// <summary>Query vectors computed elsewhere (the serve host); a model listed here is never loaded.</summary>
-    public static Dictionary<ModelSpec, float[]> QueryVectors { get; } = [];
+    /// <summary>
+    ///     Query vectors computed elsewhere (the serve host); a model listed here is never loaded. Per thread: the host
+    ///     searches for concurrent requests.
+    /// </summary>
+    public static Dictionary<ModelSpec, float[]> QueryVectors => _queryVectors ??= [];
 
     public void Dispose()
     {

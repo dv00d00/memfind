@@ -5,16 +5,30 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using MemFind.Search;
+using Microsoft.Data.Sqlite;
 
 namespace MemFind.PromptHook;
 
 internal static class QueryHost
 {
+    /// <summary>What a context request carries besides the query vector the host computes.</summary>
+    internal sealed record ContextRequest(
+        string Input,
+        string Store,
+        int K,
+        int Candidates,
+        bool Lexical,
+        RecencyOptions Recency
+    );
+
     private const int PipeInstances = 4;
 
     private const int ConnectMs = 100;
 
     private const int ReplyMs = 1000;
+
+    // An embed request starts with the query's byte length; a negative first word tags another request kind.
+    private const int ContextKind = -1;
 
     // Strict: a lone surrogate must not reach the host as U+FFFD and embed a different text.
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -102,6 +116,126 @@ internal static class QueryHost
         }
     }
 
+    /// <summary>
+    ///     The host's hook output for <paramref name="request" />, computed against its own connections, or null when no
+    ///     host answered in time or it declined; a missing host is started for the next prompt.
+    /// </summary>
+    internal static byte[]? Context(ModelSpec spec, bool gpu, ContextRequest request, long deadline)
+    {
+        try
+        {
+            using var payload = new MemoryStream();
+            using (var writer = new BinaryWriter(payload, StrictUtf8, true))
+            {
+                writer.Write(ContextKind);
+                writer.Write(0);
+                writer.Write(request.Input);
+                writer.Write(request.Store);
+                writer.Write(request.K);
+                writer.Write(request.Candidates);
+                writer.Write(request.Lexical);
+                writer.Write(RankFusion.LexicalWeight);
+                writer.Write(request.Recency.Boost);
+                writer.Write(request.Recency.HalfLifeDays);
+                writer.Write(RemainingMs(deadline));
+            }
+
+            var message = payload.ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(4), message.Length - 8);
+            using var pipe = new NamedPipeClientStream(
+                ".",
+                PipeName(spec, gpu),
+                PipeDirection.InOut,
+                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous
+            );
+            try
+            {
+                pipe.Connect(ConnectMs);
+            }
+            catch (TimeoutException)
+            {
+                StartHost(spec, gpu);
+                return null;
+            }
+
+            using var reply = new CancellationTokenSource(ReplyMs);
+            pipe.WriteAsync(message, reply.Token).AsTask().GetAwaiter().GetResult();
+            var length = new byte[4];
+            pipe.ReadExactlyAsync(length, reply.Token).AsTask().GetAwaiter().GetResult();
+            var size = BinaryPrimitives.ReadInt32LittleEndian(length);
+            if (size < 0)
+            {
+                return null;
+            }
+
+            var output = new byte[size];
+            pipe.ReadExactlyAsync(output, reply.Token).AsTask().GetAwaiter().GetResult();
+            return output;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Answers a <see cref="Context" /> request with the hook's stdout, or null to make the hook compute it.</summary>
+    private static byte[]? Answer(byte[] request, ModelSpec spec, Embedder embedder)
+    {
+        using var reader = new BinaryReader(new MemoryStream(request), StrictUtf8);
+        var input = reader.ReadString();
+        var store = reader.ReadString();
+        var k = reader.ReadInt32();
+        var candidates = reader.ReadInt32();
+        var lexical = reader.ReadBoolean();
+        var weight = reader.ReadSingle();
+        var recency = new RecencyOptions { Boost = reader.ReadDouble(), HalfLifeDays = reader.ReadDouble() };
+        // The fusion weight is process-wide, so a hook with another --fts-weight computes its own context.
+        if (reader.ReadInt32() <= 0 || weight != RankFusion.LexicalWeight)
+        {
+            return null;
+        }
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var output = ContextHook.Output(input, store, [spec], recency, k, candidates, lexical, (query, _) =>
+                {
+                    // EmbedQuery caches its last query and vector on the instance.
+                    lock (embedder)
+                    {
+                        Embedder.QueryVectors[spec] = embedder.EmbedQuery(query);
+                    }
+
+                    return true;
+                });
+                if (output.Length > 0 || attempt > 0 || Unchanged(store))
+                {
+                    return output;
+                }
+            }
+            catch (SqliteException) when (attempt == 0) { }
+            finally
+            {
+                Embedder.QueryVectors.Remove(spec);
+            }
+
+            // An index run migrated or rebuilt the store under the pooled readers.
+            SearchDatabase.ClearPool(store);
+        }
+    }
+
+    private static bool Unchanged(string store)
+    {
+        if (!SearchDatabase.Exists(store))
+        {
+            return true;
+        }
+
+        using var db = SearchDatabase.Open(store, false);
+        return SearchDatabase.Ready(db);
+    }
+
     private static int RemainingMs(long deadline)
     {
         return (int)Math.Clamp(deadline - Environment.TickCount64, 0, int.MaxValue);
@@ -154,7 +288,7 @@ internal static class QueryHost
 
     /// <summary>
     ///     Holds one model's query session (gemma unless --model names another; requests CUDA with --gpu) and answers
-    ///     <see cref="Served" /> until idle for <paramref name="idleMinutes" />.
+    ///     <see cref="Served" /> and <see cref="Context" /> until idle for <paramref name="idleMinutes" />.
     /// </summary>
     internal static int Serve(int idleMinutes, ModelSpec spec, bool gpu)
     {
@@ -191,6 +325,29 @@ internal static class QueryHost
                         );
                         pipe.WaitForConnection();
                         pipe.ReadExactly(length);
+                        if (BinaryPrimitives.ReadInt32LittleEndian(length) == ContextKind)
+                        {
+                            pipe.ReadExactly(length);
+                            var request = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
+                            pipe.ReadExactly(request);
+                            byte[]? output;
+                            try
+                            {
+                                output = Answer(request, spec, embedder);
+                            }
+                            catch (Exception)
+                            {
+                                output = null;
+                            }
+
+                            var message = new byte[4 + (output?.Length ?? 0)];
+                            BinaryPrimitives.WriteInt32LittleEndian(message, output?.Length ?? -1);
+                            output?.CopyTo(message, 4);
+                            pipe.Write(message);
+                            Interlocked.Exchange(ref last, Environment.TickCount64);
+                            continue;
+                        }
+
                         var text = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
                         pipe.ReadExactly(text);
                         float[] vector;

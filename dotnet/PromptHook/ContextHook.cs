@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -45,19 +46,9 @@ internal static class ContextHook
         var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu, deadline));
         try
         {
-            if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result is { } context)
+            if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result is { Length: > 0 } output)
             {
-                using var writer = new Utf8JsonWriter(
-                    stdout,
-                    new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
-                );
-                writer.WriteStartObject();
-                writer.WriteStartObject("hookSpecificOutput");
-                writer.WriteString("hookEventName", "UserPromptSubmit");
-                writer.WriteString("additionalContext", context);
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-                writer.Flush();
+                stdout.Write(output);
                 stdout.Flush();
             }
         }
@@ -86,7 +77,7 @@ internal static class ContextHook
             || head.TrimStart().StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal);
     }
 
-    private static string? Context(
+    private static byte[]? Context(
         string store,
         ModelSpec[] specs,
         RecencyOptions recency,
@@ -103,8 +94,107 @@ internal static class ContextHook
             input = reader.ReadToEnd();
         }
 
-        using var document = JsonDocument.Parse(input);
-        var evt = document.RootElement;
+        using (var document = JsonDocument.Parse(input))
+        {
+            if (Query(document.RootElement) is null)
+            {
+                return null;
+            }
+        }
+
+        // MEMFIND_HOOK_HOST=off computes everything in this process, e.g. to compare against the host's output.
+        var host = Environment.GetEnvironmentVariable("MEMFIND_HOOK_HOST") != "off";
+        var path = "local";
+        var allowLocalQueries = OperatingSystem.IsWindows();
+        try
+        {
+            if (
+                host
+                && specs.Length == 1
+                && QueryHost.Context(
+                    specs[0],
+                    hostGpu,
+                    new QueryHost.ContextRequest(input, Path.GetFullPath(store), k, Candidates, lexical, recency),
+                    deadline
+                ) is { } served
+            )
+            {
+                path = "host-context";
+                return served;
+            }
+
+            Embedder.AllowDownloads = false;
+            Embedder.AllowLocalQueries = allowLocalQueries;
+            return Output(input, store, specs, recency, k, Candidates, lexical, (query, embedders) =>
+            {
+                foreach (var spec in specs)
+                {
+                    // A host this hook just started is not listening yet.
+                    if (host && QueryHost.StartStatus(spec) is null && QueryHost.Served(spec, query, hostGpu) is { } vector)
+                    {
+                        Embedder.QueryVectors[spec] = vector;
+                    }
+                }
+
+                if (allowLocalQueries)
+                {
+                    if (Embedder.QueryVectors.Count < specs.Length)
+                    {
+                        // ONNX Runtime writes directly to stderr, including during process exit.
+                        OrtEnv.Instance().EnvLogLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL;
+                    }
+
+                    // Prepared guarantees an index per model, so every load can start now and overlap.
+                    foreach (var spec in specs)
+                    {
+                        Embedder.Preload(embedders, spec);
+                    }
+                }
+                else
+                {
+                    // On Unix, native ONNX shutdown can race a local load when the hook exits.
+                    foreach (var spec in specs)
+                    {
+                        if (Embedder.QueryVectors.ContainsKey(spec))
+                        {
+                            continue;
+                        }
+
+                        if (!host || QueryHost.Served(spec, query, hostGpu, deadline) is not { } vector)
+                        {
+                            return false;
+                        }
+
+                        Embedder.QueryVectors[spec] = vector;
+                    }
+                }
+
+                return true;
+            });
+        }
+        finally
+        {
+            try
+            {
+                if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
+                {
+                    var fallback = allowLocalQueries ? "local" : "unavailable";
+                    var models = path == "local"
+                        ? " " + string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))
+                        : "";
+                    File.AppendAllText(
+                        log,
+                        $"{DateTime.Now:O} path={path}{models} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
+                    );
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>The prompt to search for, or null when the event is not a prompt worth recalling for.</summary>
+    private static string? Query(JsonElement evt)
+    {
         var prompt = Get(evt, "prompt");
         if (
             Get(evt, "hook_event_name") != "UserPromptSubmit"
@@ -115,87 +205,79 @@ internal static class ContextHook
             return null;
         }
 
+        // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
+        return prompt.Length > 2000
+            ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)]
+            : prompt;
+    }
+
+    /// <summary>
+    ///     The hook's stdout for one hook event (empty when nothing qualifies), in the hook process or the serve host.
+    ///     <paramref name="vectors" /> supplies each model's query vector through <see cref="Embedder.QueryVectors" />
+    ///     or a load into its dictionary; false gives up.
+    /// </summary>
+    internal static byte[] Output(
+        string input,
+        string store,
+        ModelSpec[] specs,
+        RecencyOptions recency,
+        int k,
+        int candidates,
+        bool lexical,
+        Func<string, Dictionary<ModelSpec, Task<Embedder>>, bool> vectors
+    )
+    {
+        using var document = JsonDocument.Parse(input);
+        var evt = document.RootElement;
+        if (Query(evt) is not { } query)
+        {
+            return [];
+        }
+
         var cache = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "memfind"
         );
         if (!Prepared(cache, store, specs))
         {
-            return null;
+            return [];
         }
 
-        var allowLocalQueries = OperatingSystem.IsWindows();
-        Embedder.AllowDownloads = false;
-        Embedder.AllowLocalQueries = allowLocalQueries;
-        // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
-        var query =
-            prompt.Length > 2000
-                ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)]
-                : prompt;
         var embedders = new Dictionary<ModelSpec, Task<Embedder>>();
         try
         {
-            foreach (var spec in specs)
+            if (!vectors(query, embedders))
             {
-                if (QueryHost.Served(spec, query, hostGpu) is { } vector)
-                {
-                    Embedder.QueryVectors[spec] = vector;
-                }
-            }
-
-            if (allowLocalQueries)
-            {
-                if (Embedder.QueryVectors.Count < specs.Length)
-                {
-                    // ONNX Runtime writes directly to stderr, including during process exit.
-                    OrtEnv.Instance().EnvLogLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL;
-                }
-
-                // Prepared guarantees an index per model, so every load can start now and overlap.
-                foreach (var spec in specs)
-                {
-                    Embedder.Preload(embedders, spec);
-                }
-            }
-            else
-            {
-                // On Unix, native ONNX shutdown can race a local load when the hook exits.
-                foreach (var spec in specs)
-                {
-                    if (Embedder.QueryVectors.ContainsKey(spec))
-                    {
-                        continue;
-                    }
-
-                    if (QueryHost.Served(spec, query, hostGpu, deadline) is not { } vector)
-                    {
-                        return null;
-                    }
-
-                    Embedder.QueryVectors[spec] = vector;
-                }
+                return [];
             }
 
             // With --fts the BM25 leg only reorders: a hit still needs a model cosine above its floor.
-            var memories = Index.Hits(store, specs[0], query, Candidates, embedders, lexical) ?? [];
-            var chats = ChatIndex.Hits(store, specs[0], query, Candidates, embedders, lexical) ?? [];
-            return BuildContext(evt, memories, chats, specs, recency, k);
+            var memories = Index.Hits(store, specs[0], query, candidates, embedders, lexical) ?? [];
+            var chats = ChatIndex.Hits(store, specs[0], query, candidates, embedders, lexical) ?? [];
+            if (BuildContext(evt, memories, chats, specs, recency, k) is not { } context)
+            {
+                return [];
+            }
+
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(
+                buffer,
+                new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
+            ))
+            {
+                writer.WriteStartObject();
+                writer.WriteStartObject("hookSpecificOutput");
+                writer.WriteString("hookEventName", "UserPromptSubmit");
+                writer.WriteString("additionalContext", context);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+
+            return buffer.WrittenSpan.ToArray();
         }
         finally
         {
             Embedder.DisposeAll(embedders);
-            try
-            {
-                if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
-                {
-                    var fallback = allowLocalQueries ? "local" : "unavailable";
-                    File.AppendAllText(
-                        log,
-                        $"{DateTime.Now:O} {string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
-                    );
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

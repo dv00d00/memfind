@@ -189,11 +189,99 @@ internal static class CliContracts
             "a full backfill finds every indexed event");
         Console.WriteLine("PASS: CLI paths, fallback, source switching, memory edits, transcript updates, anchors and full-text fusion");
 
+        // The prompt hook asks the serve host for its whole output; without a host it computes the same bytes itself.
+        var hookLog = Path.Combine(root, "hook.log");
+        var since = DateTime.Now;
+        try
+        {
+            var prompt = "How should I deploy Kubernetes containers with readiness probes?";
+            var local = Hook(prompt, false);
+            Check(local.Length > 0 && LastHookPath() == "local", "local hook output");
+            Check(Hook(prompt, true) == local && LastHookPath() == "local" && File.ReadLines(hookLog).Last().Contains("gemma=started("),
+                "hook falls back to its own search and starts the absent host");
+            var hosted = "";
+            for (var wait = Stopwatch.StartNew(); wait.Elapsed < TimeSpan.FromSeconds(60) && LastHookPath() != "host-context";)
+            {
+                Thread.Sleep(250);
+                hosted = Hook(prompt, true);
+            }
+
+            Check(LastHookPath() == "host-context" && hosted == local, "host-context output equals local output");
+            Check(Hook("too short", true) == "" && Hook("Unrelated words about nothing in particular", true) == Hook("Unrelated words about nothing in particular", false),
+                "host and local agree on skipped prompts");
+
+            // An index run rebuilding a schema 2 store (no schema 5 tables) under the host's pooled readers.
+            using (var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "memfind.db")};Pooling=False"))
+            {
+                db.Open();
+                Db.Exec(db, "DROP TABLE memory_fts; DROP TABLE memories; DROP TABLE chat_fts; DROP TABLE chats; PRAGMA user_version = 2");
+            }
+
+            Check(Hook(prompt, true) == "" && LastHookPath() == "host-context", "host sees a store that is no longer ready");
+            Call(0, "index", "--sources", "claude");
+            local = Hook(prompt, false);
+            Check(local.Length > 0 && Hook(prompt, true) == local && LastHookPath() == "host-context", "host survives a schema migration");
+        }
+        finally
+        {
+            StopHosts(exe, since);
+        }
+
+        Console.WriteLine("PASS: prompt hook through the serve host, local fallback and schema migration");
+
         string Folder(string path) => Directory.CreateDirectory(Path.Combine(root, path)).FullName;
         void CheckCount(string name, int expected) => Check(Rows("stats").Single().GetProperty(name).GetInt32() == expected, name);
         JsonElement[] Rows(params string[] args) => ReadRows(Invoke(0, true, [.. args, "--json"]).Output);
         JsonElement[] EnvRows(params string[] args) => ReadRows(Invoke(0, false, [.. args, "--json"]).Output);
         void Call(int expected, params string[] args) => Invoke(expected, true, args);
+        string? LastHookPath() => File.Exists(hookLog) ? File.ReadLines(hookLog).Last().Split(' ')[1] switch
+        {
+            "path=host-context" => "host-context",
+            "path=local" => "local",
+            _ => null,
+        } : null;
+
+        string Hook(string prompt, bool host)
+        {
+            var isDll = exe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            var start = new ProcessStartInfo(isDll ? Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet" : exe)
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                WorkingDirectory = root,
+            };
+            if (isDll)
+            {
+                start.ArgumentList.Add(exe);
+            }
+
+            foreach (var arg in new[] { "context-hook", "--store", store, "--threads", "2", "--budget-ms", "20000" })
+            {
+                start.ArgumentList.Add(arg);
+            }
+
+            start.Environment["MEMFIND_HOOK_LOG"] = hookLog;
+            if (!host)
+            {
+                start.Environment["MEMFIND_HOOK_HOST"] = "off";
+            }
+
+            using var process = Process.Start(start)!;
+            process.StandardInput.Write(JsonSerializer.Serialize(new { hook_event_name = "UserPromptSubmit", session_id = "hook", prompt }));
+            process.StandardInput.Close();
+            var output = process.StandardOutput.ReadToEndAsync();
+            process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(60_000))
+            {
+                process.Kill(true);
+                throw new TimeoutException(prompt);
+            }
+
+            Check(process.ExitCode == 0, $"context-hook exited {process.ExitCode}");
+            return output.GetAwaiter().GetResult();
+        }
 
         string HitEvents()
         {
@@ -260,6 +348,28 @@ internal static class CliContracts
             var stderr = error.GetAwaiter().GetResult();
             Check(process.ExitCode == expected, $"{string.Join(' ',args)} exited {process.ExitCode}: {stderr}");
             return (stdout, stderr);
+        }
+    }
+
+    /// <summary>Stops the serve hosts the hooks under test started: this build's processes, started since the run began.</summary>
+    private static void StopHosts(string exe, DateTime since)
+    {
+        var dll = exe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+        foreach (var process in Process.GetProcessesByName(dll ? "dotnet" : Path.GetFileNameWithoutExtension(exe)))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.StartTime >= since
+                        && process.Modules.Cast<ProcessModule>().Any(module => Paths.Comparer.Equals(module.FileName, exe)))
+                    {
+                        process.Kill();
+                        process.WaitForExit(10_000);
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            }
         }
     }
 
