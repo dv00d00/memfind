@@ -73,6 +73,18 @@ internal static class SqliteVectors
         return floats;
     }
 
+    /// <summary>
+    ///     ", $k" when no row of another model exists (<paramref name="otherModel" /> selects one), so the scan keeps
+    ///     only the best k and the joins see k rows; otherwise "", because a model filter after a k-limited scan
+    ///     could return fewer than k.
+    /// </summary>
+    public static string ScanLimit(SqliteConnection db, string otherModel, ModelSpec spec, int k)
+    {
+        return k > 0 && (long)Db.Scalar(db, $"SELECT NOT EXISTS ({otherModel})", ("$model", spec.Name))! != 0
+            ? ", $k"
+            : "";
+    }
+
     public static double Similarity(double distance)
     {
         return 1d - distance;

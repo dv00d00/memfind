@@ -117,12 +117,13 @@ internal static class MemoryVectors
     public static List<(IndexItem Item, float Score)> Rank(SqliteConnection db, ModelSpec spec, float[] query, int k)
     {
         SqliteVectors.Initialize(db, "memory_vectors", "vec", spec.Dim);
+        var scanK = SqliteVectors.ScanLimit(db, "SELECT 1 FROM memory_vectors WHERE model <> $model", spec, k);
         using var command = Db.Command(
             db,
             $"""
             SELECT {ItemColumns}, s.distance
-            FROM vector_full_scan('memory_vectors', 'vec', $query) AS s
-            JOIN memory_vectors AS m ON m.id = s.rowid
+            FROM vector_full_scan('memory_vectors', 'vec', $query{scanK}) AS s
+            CROSS JOIN memory_vectors AS m ON m.id = s.rowid
             WHERE m.model = $model
             ORDER BY s.distance, m.id
             LIMIT $k

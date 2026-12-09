@@ -511,9 +511,10 @@ internal static class ChatIndex
         Embedder.Preload(embedders, spec);
         var q = Embedder.QueryVector(embedders, spec, query);
         SqliteVectors.Initialize(db, "chat_vectors", "vec", spec.Dim);
-        using var command = Db.Command(db, """
+        var scanK = SqliteVectors.ScanLimit(db, "SELECT 1 FROM chat_vector_files WHERE model <> $model", spec, k);
+        using var command = Db.Command(db, $"""
             SELECT v.distance, f.path, r.line, r.chunk, r.source, r.session, r.cwd, r.role, r.ts, r.uuid, r.preview
-            FROM vector_full_scan('chat_vectors', 'vec', $q) v
+            FROM vector_full_scan('chat_vectors', 'vec', $q{scanK}) v
             CROSS JOIN chat_vectors r ON r.id = v.rowid
             CROSS JOIN chat_vector_files f ON f.id = r.file_id
             WHERE f.model = $model
