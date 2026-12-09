@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using MemFind;
 using MemFind.Chats;
@@ -30,6 +31,7 @@ var docs = false;
 string? collection = null;
 var lexical = true;
 var hookFts = false;
+var fullBackfill = false;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -137,6 +139,10 @@ for (var i = 0; i < args.Length; i++)
 
         case "--gpu":
             gpu = true;
+            break;
+
+        case "--full":
+            fullBackfill = true;
             break;
 
         case "--offline":
@@ -332,7 +338,7 @@ if (words[0] == "backfill-hits")
 
     var database =
         words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
-    return HistoryBackfill.Run(store, database, sources, includeAgents);
+    return HistoryBackfill.Run(store, database, sources, includeAgents, fullBackfill);
 }
 
 if (words.Count == 1 && words[0] == "context-hook")
@@ -376,6 +382,21 @@ if (words.Count == 1 && words[0] == "index")
         if (code == 0 && !memoryOnly)
         {
             code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
+        }
+
+        if (!memoryOnly)
+        {
+            // Hit history is advisory: a failure here never fails the index.
+            var hits = Stopwatch.StartNew();
+            try
+            {
+                HistoryBackfill.Run(store, Path.Combine(store, ".memfind", "hits.db"), sources, includeAgents, report: Console.Error);
+                Console.Error.WriteLine($"hits.db updated in {hits.Elapsed.TotalSeconds:F1} s");
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"hits.db not updated: {e.Message}");
+            }
         }
     }
 
@@ -525,6 +546,7 @@ static void Usage()
           memfind <query words...> --collection <name>   search one collection
           memfind stats                        what is indexed
           memfind backfill-hits [database]      import recorded hook displays and successful reads
+                                               (index does this too); --full re-reads whole transcripts
           memfind context-hook [options]       Claude Code / Codex prompt hook (stdin/stdout JSON);
                                                --model defaults to gemma, -k to 3 per source
           memfind serve [--idle-minutes N]     keep gemma's query session loaded for context-hook;
@@ -534,7 +556,7 @@ static void Usage()
 
         Index options:
           --chats-only     skip the memory store
-          --memory-only    skip the transcripts
+          --memory-only    skip the transcripts and hits.db
           --rebuild        ignore the incremental state and re-read every transcript and document
           --docs           index document collections only (all registered)
           --collection <n> index that collection only

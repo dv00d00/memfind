@@ -42,7 +42,8 @@ internal static class Jsonl
         ReadStream(stream, readLine, long.MaxValue, includeFinalLine: true, acceptCr: true, stopOnOversized: false);
     }
 
-    public static void ReadTextLines(PipeReader pipe, Func<ReadOnlySequence<byte>, long, bool> readLine)
+    // The third argument is the byte offset where the line starts in the pipe.
+    public static void ReadTextLines(PipeReader pipe, Func<ReadOnlySequence<byte>, long, long, bool> readLine)
     {
         ReadPipe(pipe, readLine, long.MaxValue, includeFinalLine: true, acceptCr: true, stopOnOversized: false);
     }
@@ -60,7 +61,7 @@ internal static class Jsonl
         var pipe = PipeReader.Create(stream, Options);
         try
         {
-            return ReadPipe(pipe, readLine, maxLineBytes, includeFinalLine, acceptCr, stopOnOversized, maxBytes);
+            return ReadPipe(pipe, (line, number, _) => readLine(line, number), maxLineBytes, includeFinalLine, acceptCr, stopOnOversized, maxBytes);
         }
         finally
         {
@@ -71,7 +72,7 @@ internal static class Jsonl
     // Each callback borrows the line until it returns. Empty sequences also represent oversized lines.
     private static (long Bytes, long Lines) ReadPipe(
         PipeReader pipe,
-        Func<ReadOnlySequence<byte>, long, bool> readLine,
+        Func<ReadOnlySequence<byte>, long, long, bool> readLine,
         long maxLineBytes,
         bool includeFinalLine,
         bool acceptCr,
@@ -125,6 +126,7 @@ internal static class Jsonl
                     var length = lineBytes + suffix.Length;
                     var line = length < maxLineBytes ? buffer.Slice(consumed, reader.Position) : default;
                     reader.TryRead(out var delimiter);
+                    var start = bytes;
                     bytes += length + 1;
                     if (delimiter == (byte)'\r')
                     {
@@ -137,7 +139,7 @@ internal static class Jsonl
 
                     consumed = reader.Position;
                     lineBytes = 0;
-                    if (!readLine(line, ++lines))
+                    if (!readLine(line, ++lines, start))
                     {
                         return (bytes, lines);
                     }
@@ -158,7 +160,7 @@ internal static class Jsonl
                 {
                     if (includeFinalLine && lineBytes > 0)
                     {
-                        readLine(buffer.Slice(consumed), ++lines);
+                        readLine(buffer.Slice(consumed), ++lines, bytes);
                         bytes += lineBytes;
                         consumed = buffer.End;
                     }

@@ -38,7 +38,8 @@ internal sealed class HitLog : IDisposable
     internal static void PrepareSchema(SqliteConnection db)
     {
         using var transaction = db.BeginTransaction();
-        if (SqliteSchema.ReadVersion(db, 1) == 0)
+        var version = SqliteSchema.ReadVersion(db, 2);
+        if (version == 0)
         {
             SqliteSchema.Apply(db, "hits-v1");
             // Early unversioned logs have either, both or neither of these columns.
@@ -58,7 +59,42 @@ internal sealed class HitLog : IDisposable
             }
         }
 
+        if (version < 2)
+        {
+            SqliteSchema.Apply(db, "hits-v2");
+        }
+
         transaction.Commit();
+    }
+
+    public (long Length, long Lines, long FileSize, byte[] TailHash)? Transcript(string path)
+    {
+        using var command = Db.Command(
+            db,
+            "SELECT length, lines, file_size, tail_hash FROM transcripts WHERE path = $path",
+            ("$path", path)
+        );
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), (byte[])reader.GetValue(3))
+            : null;
+    }
+
+    public void SaveTranscript(string path, long length, long lines, long fileSize, byte[] tailHash)
+    {
+        Db.Exec(
+            db,
+            """
+            INSERT INTO transcripts(path, length, lines, file_size, tail_hash)
+            VALUES ($path, $length, $lines, $size, $hash)
+            ON CONFLICT(path) DO UPDATE SET length = $length, lines = $lines, file_size = $size, tail_hash = $hash
+            """,
+            ("$path", path),
+            ("$length", length),
+            ("$lines", lines),
+            ("$size", fileSize),
+            ("$hash", tailHash)
+        );
     }
 
     public SqliteTransaction BeginBatch()

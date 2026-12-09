@@ -13,8 +13,11 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         cwd,
         turn;
 
+    public bool TurnStarted { get; private set; }
+
     public void Read(JsonElement record, long line)
     {
+        TurnStarted = false;
         var a = Field(record, "payload");
         var type = String(record, "type");
         var kind = String(a, "type");
@@ -58,6 +61,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 
             turn = String(a, "turn_id");
             calls.Clear();
+            TurnStarted = !copied;
             return;
         }
 

@@ -475,6 +475,7 @@ try
     HitStorageContracts(root);
     SchemaContracts.Run(root);
     HistoryContracts(root);
+    HistoryResumeContracts(root);
 
     // Store descriptions print whole, so long ones are what the character budget has to drop.
     var wide = Enumerable
@@ -1005,6 +1006,75 @@ static void HitStorageContracts(string root)
             )! == 2,
         "both observations round-trip with original order, time, score and nullable fields"
     );
+}
+
+static void HistoryResumeContracts(string root)
+{
+    var store = Directory.CreateDirectory(Path.Combine(root, "resume-store")).FullName;
+    var sessions = Directory.CreateDirectory(Path.Combine(root, "resume-sessions")).FullName;
+    File.WriteAllText(Path.Combine(store, "note.md"), "fixture");
+    var rollout = Path.Combine(sessions, "rollout.jsonl");
+    var database = Path.Combine(store, "hits.db");
+    var block = ContextHook.Header + "\n  0.62  memory  note.md  Note - A fixture";
+    var at = "2026-12-01T00:00:00Z";
+    var oldSessions = Paths.CodexSessions;
+    try
+    {
+        Paths.CodexSessions = sessions;
+        File.WriteAllText(rollout, Meta("codex-r1") + Turn("t1"));
+        Check(Backfill().Contains("1 new events, 1 new hits, 0 already seen"), "first read records the turn");
+        Check(Backfill().Contains("0 new events, 0 new hits, 0 already seen"), "an unchanged transcript is skipped");
+        File.AppendAllText(rollout, Turn("t2"));
+        Check(Backfill().Contains("1 new events, 1 new hits, 1 already seen"), "an append resumes at the last turn");
+        Check(Turns() == "t1,t2", "resumed reads keep Codex line keys and record each turn once");
+        Check(Backfill(true).Contains("0 new events, 0 new hits, 2 already seen"), "a full read finds resumed events");
+        File.WriteAllText(rollout, Meta("codex-r2") + Turn("t3") + Turn("t4"));
+        Check(Backfill().Contains("2 new events, 2 new hits, 0 already seen"), "a rewritten transcript is read from the start");
+        Check(Turns() == "t1,t2,t3,t4", "rewritten transcript events");
+    }
+    finally
+    {
+        Paths.CodexSessions = oldSessions;
+    }
+
+    string Backfill(bool full = false)
+    {
+        using var output = new StringWriter();
+        Check(HistoryBackfill.Run(store, database, TranscriptSources.Codex, true, full, output) == 0, "resumed backfill completes");
+        return output.ToString();
+    }
+
+    string Meta(string id) => JsonSerializer.Serialize(new { type = "session_meta", timestamp = at, payload = new { id, cwd = store } }) + "\n";
+
+    string Turn(string id) =>
+        JsonSerializer.Serialize(new { type = "event_msg", timestamp = at, payload = new { type = "task_started", turn_id = id } })
+        + "\n"
+        + JsonSerializer.Serialize(
+            new
+            {
+                type = "response_item",
+                timestamp = at,
+                payload = new
+                {
+                    type = "message",
+                    role = "developer",
+                    internal_chat_message_metadata_passthrough = new
+                    {
+                        content_item_kinds = new[] { "hooks.additional_context" },
+                        turn_id = id,
+                    },
+                    content = new[] { new { type = "input_text", text = block } },
+                },
+            }
+        )
+        + "\n";
+
+    string Turns()
+    {
+        using var db = new SqliteConnection($"Data Source={database};Pooling=False");
+        db.Open();
+        return (string?)Db.Scalar(db, "SELECT group_concat(turn, ',') FROM (SELECT turn FROM events ORDER BY turn)") ?? "";
+    }
 }
 
 static void HistoryContracts(string root)

@@ -14,7 +14,9 @@ internal static class HistoryBackfill
         string store,
         string database,
         TranscriptSources providers,
-        bool includeAgents
+        bool includeAgents,
+        bool full = false,
+        TextWriter? report = null
     )
     {
         using var log = new HitLog(database);
@@ -53,53 +55,8 @@ internal static class HistoryBackfill
                         continue;
                     }
 
-                    using var stream = TranscriptFiles.Open(path);
                     using var transaction = log.BeginBatch();
-                    long added = 0,
-                        hits = 0,
-                        repeated = 0;
-                    var input = new HistoryInput(
-                        store,
-                        (session, turn, key, at, action, results) =>
-                        {
-                            if (results.Count == 0)
-                            {
-                                return;
-                            }
-
-                            // Inherited family copies retain globally unique tool IDs. Ordinals are local to a session.
-                            var scope = key.StartsWith("global:", StringComparison.Ordinal)
-                                ? ""
-                                : session;
-                            var bytes = SHA256.HashData(
-                                Encoding.UTF8.GetBytes($"{provider}\0{scope}\0{action}\0{key}")
-                            );
-                            if (
-                                log.Insert(
-                                    new Guid(bytes.AsSpan(0, 16), true),
-                                    at,
-                                    action,
-                                    provider,
-                                    session,
-                                    turn,
-                                    results
-                                )
-                            )
-                            {
-                                added++;
-                                hits += results.Count;
-                            }
-                            else
-                            {
-                                repeated++;
-                            }
-                        }
-                    );
-                    Action<JsonElement, long> read =
-                        provider == "claude"
-                            ? new ClaudeUsageHistory(path, input).Read
-                            : new CodexUsageHistory(path, input).Read;
-                    ReadRecords(stream, read, () => malformed++);
+                    var (added, hits, repeated) = Resume(log, store, provider, path, full, () => malformed++);
 
                     transaction.Commit();
                     files++;
@@ -115,14 +72,182 @@ internal static class HistoryBackfill
                 }
             }
 
-            Console.WriteLine(
+            (report ?? Console.Out).WriteLine(
                 $"{provider}: {files} transcripts, {inserted} new events, {rows} new hits, "
                     + $"{duplicates} already seen, {malformed} malformed JSON lines"
             );
         }
     }
 
-    private static void ReadRecords(Stream stream, Action<JsonElement, long> read, Action malformed)
+    /// <summary>
+    ///     Records one transcript's hits from the turn where the previous read stopped, unless <paramref name="full" />.
+    ///     The caller's transaction commits the rows and the new position together.
+    /// </summary>
+    private static (long Added, long Hits, long Repeated) Resume(
+        HitLog log,
+        string store,
+        string provider,
+        string path,
+        bool full,
+        Action malformed
+    )
+    {
+        var size = new FileInfo(path).Length;
+        var compressed = TranscriptFiles.IsCompressed(path);
+        long from = 0,
+            lines = 0;
+        if (
+            !full
+            && log.Transcript(path) is { } saved
+            && TailHash(path, saved.Length) is { } hash
+            && hash.AsSpan().SequenceEqual(saved.TailHash)
+        )
+        {
+            if (saved.FileSize == size)
+            {
+                return default;
+            }
+
+            // A compressed transcript has no byte offsets to resume from; its saved position is always 0.
+            (from, lines) = (saved.Length, saved.Lines);
+        }
+
+        var next = (Length: from, Lines: lines);
+        var counts = ReadFile(
+            log,
+            store,
+            provider,
+            path,
+            malformed,
+            from,
+            lines,
+            compressed ? null : (offset, line) => next = (offset, line)
+        );
+        if (TailHash(path, next.Length) is { } tail)
+        {
+            log.SaveTranscript(path, next.Length, next.Lines, size, tail);
+        }
+
+        return counts;
+    }
+
+    // Resuming reads from the start of a turn, so the turn's records rebuild the parser state they need.
+    private static (long Added, long Hits, long Repeated) ReadFile(
+        HitLog log,
+        string store,
+        string provider,
+        string path,
+        Action malformed,
+        long from,
+        long fromLine,
+        Action<long, long>? turnStarted
+    )
+    {
+        long added = 0,
+            hits = 0,
+            repeated = 0;
+        var input = new HistoryInput(
+            store,
+            (session, turn, key, at, action, results) =>
+            {
+                if (results.Count == 0)
+                {
+                    return;
+                }
+
+                // Inherited family copies retain globally unique tool IDs. Ordinals are local to a session.
+                var scope = key.StartsWith("global:", StringComparison.Ordinal)
+                    ? ""
+                    : session;
+                var bytes = SHA256.HashData(
+                    Encoding.UTF8.GetBytes($"{provider}\0{scope}\0{action}\0{key}")
+                );
+                if (
+                    log.Insert(
+                        new Guid(bytes.AsSpan(0, 16), true),
+                        at,
+                        action,
+                        provider,
+                        session,
+                        turn,
+                        results
+                    )
+                )
+                {
+                    added++;
+                    hits += results.Count;
+                }
+                else
+                {
+                    repeated++;
+                }
+            }
+        );
+        Action<JsonElement, long> read;
+        Func<bool> started;
+        if (provider == "claude")
+        {
+            var history = new ClaudeUsageHistory(path, input);
+            (read, started) = (history.Read, () => history.TurnStarted);
+        }
+        else
+        {
+            var history = new CodexUsageHistory(path, input);
+            (read, started) = (history.Read, () => history.TurnStarted);
+        }
+
+        using var stream = TranscriptFiles.Open(path);
+        if (from > 0)
+        {
+            // Codex keeps the session from the first record for the whole file.
+            ReadRecords(stream, read, () => { }, 0, (_, line) => line == 1);
+            stream.Position = from;
+        }
+
+        long start = -1;
+        ReadRecords(
+            stream,
+            (record, line) =>
+            {
+                read(record, line);
+                if (start >= 0 && started())
+                {
+                    turnStarted?.Invoke(from + start, line - 1);
+                }
+            },
+            malformed,
+            fromLine,
+            (offset, _) =>
+            {
+                start = offset;
+                return true;
+            }
+        );
+        return (added, hits, repeated);
+    }
+
+    private static byte[]? TailHash(string path, long length)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (file.Length < length)
+        {
+            return null;
+        }
+
+        var tail = new byte[Math.Min(length, 4096)];
+        file.Position = length - tail.Length;
+        file.ReadExactly(tail);
+        return SHA256.HashData(tail);
+    }
+
+    // next receives each line's byte offset in the stream (-1 when unknown) and number, and stops reading on false.
+    private static void ReadRecords(
+        Stream stream,
+        Action<JsonElement, long> read,
+        Action malformed,
+        long fromLine = 0,
+        Func<long, long, bool>? next = null
+    )
     {
         var reader = PipeReader.Create(stream, Jsonl.Options);
         try
@@ -138,19 +263,25 @@ internal static class HistoryBackfill
                 || bom.StartsWith<byte>([0x00, 0x00, 0xfe, 0xff]))
             {
                 using var text = new StreamReader(reader.AsStream(leaveOpen: true));
-                long number = 0;
-                while (text.ReadLine() is { } line)
+                long number = fromLine;
+                while (text.ReadLine() is { } line && (next?.Invoke(-1, number + 1) ?? true))
                 {
                     ReadRecord(default, line, ++number);
                 }
             }
             else
             {
+                var skipped = utf8Bom ? 3 : 0;
                 Jsonl.ReadTextLines(
                     reader,
-                    (line, number) =>
+                    (line, number, offset) =>
                     {
-                        ReadRecord(line, null, number);
+                        if (next?.Invoke(skipped + offset, fromLine + number) == false)
+                        {
+                            return false;
+                        }
+
+                        ReadRecord(line, null, fromLine + number);
                         return true;
                     }
                 );

@@ -28,12 +28,28 @@ internal static class SchemaContracts
                 "SELECT action FROM events WHERE provider IS NULL AND turn IS NULL AND at_utc_ticks = 17"
             ) as string
                 != "opened"
-            || Db.Scalar(db, "PRAGMA user_version") is not 1L
+            || Db.Scalar(db, "PRAGMA user_version") is not 2L
         )
         {
             throw new InvalidDataException(
                 "Upgrading the unversioned hit log lost the observation or version."
             );
+        }
+
+        using (var v1 = new SqliteConnection("Data Source=:memory:"))
+        {
+            v1.Open();
+            SqliteSchema.Apply(v1, "hits-v1");
+            Db.Exec(v1, "INSERT INTO events(event_key, at_utc_ticks, action) VALUES(X'02', 18, 'shown')");
+            HitLog.PrepareSchema(v1);
+            if (
+                Db.Scalar(v1, "SELECT action FROM events WHERE at_utc_ticks = 18") as string != "shown"
+                || Db.Scalar(v1, "PRAGMA user_version") is not 2L
+                || Db.Scalar(v1, "SELECT count(*) FROM transcripts") is not 0L
+            )
+            {
+                throw new InvalidDataException("Upgrading hit log v1 lost the observation or missed the resume table.");
+            }
         }
 
         using (var search = new SqliteConnection("Data Source=:memory:"))

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using MemFind;
+using Microsoft.Data.Sqlite;
 
 internal static class CliContracts
 {
@@ -166,6 +167,26 @@ internal static class CliContracts
             && hybrid.GetProperty("score").GetDouble() == Math.Round(1.25d / 61d, 4), "BM25 fuses with the model leg at rank one");
         Check(!Directory.EnumerateFiles(Path.Combine(store,".memfind")).Any(p =>
             p.EndsWith(".vec") || p.EndsWith(".meta.jsonl") || p.EndsWith(".state.json") || p.EndsWith(".json")), "SQLite-only index");
+
+        // index records hook displays and reads into hits.db, resuming each transcript where the last run stopped.
+        var hooked = Path.Combine(Folder("claude/hooked"), "session.jsonl");
+        var block = "memfind: memories, past chats and subagent chats matching this prompt - Read the relevant ones "
+            + "before searching the filesystem; source is the second column (memory = curated store, chat = main session, "
+            + "agent = subagent transcript whose \"user\" is the brief); chat and agent hits are speculative "
+            + "(`memfind show <path:line> -c 3` for context):\n  0.62  memory  kubernetes.md  Kubernetes - Deploy containers";
+        File.WriteAllText(hooked, Prompt("p1", null) + Shown("p1") + Opened("p1") + Prompt("p2", "r-p1"));
+        var indexed = Invoke(0, true, "index", "--chats-only", "--sources", "claude").Error;
+        Check(indexed.Contains("claude: 3 transcripts, 2 new events, 2 new hits, 0 already seen"), $"index records hits: {indexed}");
+        Check(HitEvents() == "opened:p1,shown:p1", "index records shown and opened events");
+        indexed = Invoke(0, true, "index", "--chats-only", "--sources", "claude").Error;
+        Check(indexed.Contains("claude: 3 transcripts, 0 new events, 0 new hits, 0 already seen"), $"unchanged transcripts are skipped: {indexed}");
+        File.AppendAllText(hooked, Shown("p2") + Prompt("p3", "a-p2"));
+        Call(0, "index", "--chats-only", "--sources", "claude");
+        Check(HitEvents() == "opened:p1,shown:p1,shown:p2", "an appended turn is recorded by the next index");
+        Check(Invoke(0, true, "backfill-hits").Output.Contains("claude: 3 transcripts, 0 new events, 0 new hits, 0 already seen"),
+            "backfill-hits after index adds nothing");
+        Check(Invoke(0, true, "backfill-hits", "--full").Output.Contains("claude: 3 transcripts, 0 new events, 0 new hits, 3 already seen"),
+            "a full backfill finds every indexed event");
         Console.WriteLine("PASS: CLI paths, fallback, source switching, memory edits, transcript updates, anchors and full-text fusion");
 
         string Folder(string path) => Directory.CreateDirectory(Path.Combine(root, path)).FullName;
@@ -173,6 +194,35 @@ internal static class CliContracts
         JsonElement[] Rows(params string[] args) => ReadRows(Invoke(0, true, [.. args, "--json"]).Output);
         JsonElement[] EnvRows(params string[] args) => ReadRows(Invoke(0, false, [.. args, "--json"]).Output);
         void Call(int expected, params string[] args) => Invoke(expected, true, args);
+
+        string HitEvents()
+        {
+            using var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "hits.db")};Pooling=False");
+            db.Open();
+            return (string?)Db.Scalar(db, "SELECT group_concat(action || ':' || turn, ',') FROM (SELECT action, turn FROM events ORDER BY turn, action)") ?? "";
+        }
+
+        string Line(object record) => JsonSerializer.Serialize(record) + "\n";
+
+        string Prompt(string id, string? parent) => Line(new {
+            type = "user", uuid = "u-" + id, parentUuid = parent, promptId = id, sessionId = "hooked",
+            timestamp = "2026-12-01T00:00:00Z", message = new { role = "user", content = "prompt " + id }
+        });
+
+        string Shown(string id) => Line(new {
+            type = "attachment", uuid = "a-" + id, parentUuid = "u-" + id, sessionId = "hooked", timestamp = "2026-12-01T00:00:00Z",
+            attachment = new { type = "hook_additional_context", hookEvent = "UserPromptSubmit", content = new[] { block } }
+        });
+
+        string Opened(string id) => Line(new {
+            type = "assistant", uuid = "t-" + id, parentUuid = "a-" + id, sessionId = "hooked", timestamp = "2026-12-01T00:00:00Z",
+            message = new { role = "assistant", content = new[] { new {
+                type = "tool_use", id = "tool-" + id, name = "Read", input = new { file_path = Path.Combine(store, "kubernetes.md") }
+            } } }
+        }) + Line(new {
+            type = "user", uuid = "r-" + id, parentUuid = "t-" + id, sessionId = "hooked", timestamp = "2026-12-01T00:00:00Z",
+            message = new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "tool-" + id, content = "fixture" } } }
+        });
 
         (string Output, string Error) Invoke(int expected, bool explicitPaths, params string[] args)
         {

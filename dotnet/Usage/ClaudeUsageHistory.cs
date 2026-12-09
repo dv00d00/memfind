@@ -17,8 +17,11 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
     private readonly Dictionary<string, string> turns = [];
     private readonly Dictionary<string, string> unresolvedParents = [];
 
+    public bool TurnStarted { get; private set; }
+
     public void Read(JsonElement record, long line)
     {
+        TurnStarted = false;
         var type = Str(record, "type");
         if (Str(record, "sessionId") is not { Length: > 0 } session)
         {
@@ -53,11 +56,13 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         )
         {
             turn = Str(record, "promptId") ?? uuid;
+            TurnStarted = (Str(record, "agentId") ?? fileAgent) == agentFile;
         }
 
         if (type == "attachment" && Str(attachment, "type") == "queued_command" && Flag(attachment, "humanTurn"))
         {
             turn = Str(attachment, "source_uuid") ?? uuid;
+            TurnStarted = (Str(record, "agentId") ?? fileAgent) == agentFile;
         }
 
         if (uuid != null && turn != null)
