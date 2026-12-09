@@ -35,7 +35,7 @@ internal static class ContextHook
         var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu, deadline));
         try
         {
-            if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result is { Length: > 0 } output)
+            if (remaining > TimeSpan.Zero && work.Wait(remaining) && work.Result.Output is { Length: > 0 } output)
             {
                 stdout.Write(output);
                 stdout.Flush();
@@ -49,6 +49,46 @@ internal static class ContextHook
         if (!work.IsCompleted)
         {
             Environment.Exit(0);
+        }
+
+        // The transcript's earlier turns are complete by now. A detached backfill records their hits, so the
+        // hook's exit never waits on the transcript read or on a locked hits.db.
+        if (
+            work.IsCompletedSuccessfully
+            && work.Result.Transcript is { Length: > 0 } transcript
+            && deadline > Environment.TickCount64
+            && Directory.Exists(Path.Combine(store, ".memfind"))
+        )
+        {
+            var clock = Stopwatch.StartNew();
+            try
+            {
+                QueryHost.Detach([
+                    "--store",
+                    store,
+                    "--claude-projects",
+                    Paths.ClaudeProjects,
+                    "--codex-sessions",
+                    Paths.CodexSessions,
+                    "--transcript",
+                    transcript,
+                    "backfill-hits",
+                ]);
+            }
+            catch (Exception)
+            {
+                // Recording is optional; a later prompt or backfill-hits picks up whatever is missed.
+            }
+
+            // Context already wrote this prompt's path= line; the spawn cost gets a line of its own.
+            try
+            {
+                if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
+                {
+                    File.AppendAllText(log, $"{DateTime.Now:O} hits={clock.Elapsed.TotalMilliseconds:0.0}\n");
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
         return 0;
@@ -66,7 +106,7 @@ internal static class ContextHook
             || head.TrimStart().StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal);
     }
 
-    private static byte[]? Context(string store, ModelSpec[] specs, RecencyOptions recency, int k, bool lexical, bool hostGpu, long deadline)
+    private static (byte[]? Output, string Transcript) Context(string store, ModelSpec[] specs, RecencyOptions recency, int k, bool lexical, bool hostGpu, long deadline)
     {
         // Runs on the work task, so an open stdin is bounded by the caller's deadline.
         string input;
@@ -75,11 +115,15 @@ internal static class ContextHook
             input = reader.ReadToEnd();
         }
 
+        // Run records the hits of the transcript's earlier turns even when this prompt gets no context.
+        string transcript;
         using (var document = JsonDocument.Parse(input))
         {
-            if (Query(document.RootElement) is null)
+            var evt = document.RootElement;
+            transcript = Get(evt, "hook_event_name") == "UserPromptSubmit" ? Get(evt, "transcript_path") : "";
+            if (Query(evt) is null)
             {
-                return null;
+                return (null, transcript);
             }
         }
 
@@ -96,12 +140,12 @@ internal static class ContextHook
             )
             {
                 path = "host-context";
-                return served;
+                return (served, transcript);
             }
 
             Embedder.AllowDownloads = false;
             Embedder.AllowLocalQueries = allowLocalQueries;
-            return Output(input, store, specs, recency, k, Candidates, lexical, (query, embedders) =>
+            var output = Output(input, store, specs, recency, k, Candidates, lexical, (query, embedders) =>
             {
                 foreach (var spec in specs)
                 {
@@ -147,6 +191,7 @@ internal static class ContextHook
 
                 return true;
             });
+            return (output, transcript);
         }
         finally
         {

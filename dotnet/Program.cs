@@ -33,6 +33,7 @@ string? collection = null;
 var lexical = true;
 var hookFts = false;
 var fullBackfill = false;
+string? transcript = null;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -58,6 +59,16 @@ for (var i = 0; i < args.Length; i++)
             }
 
             store = Paths.Expand(args[++i]);
+            break;
+
+        case "--transcript":
+            if (i + 1 >= args.Length)
+            {
+                Console.Error.WriteLine("--transcript needs a path");
+                return 2;
+            }
+
+            transcript = Paths.Expand(args[++i]);
             break;
 
         case "--claude-projects"
@@ -314,6 +325,12 @@ if (command == "backfill-hits")
     }
 
     var database = words.Count == 2 ? Paths.Expand(words[1]) : Path.Combine(store, ".memfind", "hits.db");
+    if (transcript != null)
+    {
+        HistoryBackfill.Resume(store, database, transcript, Environment.TickCount64 + 10_000);
+        return 0;
+    }
+
     return HistoryBackfill.Run(store, database, sources, includeAgents, fullBackfill);
 }
 
@@ -537,6 +554,8 @@ static void Usage()
           -c N             messages of context on each side of a shown message (default: 3)
           --json           one JSON object per line instead of columns
           --offline        fail instead of downloading missing model files
+          --transcript PATH   backfill-hits only: import one transcript from where the last
+                           --transcript import stopped (context-hook starts this after each prompt)
           --budget-ms N    context-hook only: give up silently N ms after process start
                            (default: 7000)
           --recency-boost <score>   context-hook only: additive RRF bonus for chats

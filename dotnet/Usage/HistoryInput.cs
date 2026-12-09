@@ -198,7 +198,7 @@ internal sealed partial class HistoryInput(string store, Action<string, string?,
         }
     }
 
-    private static string? Relative(string root, string path)
+    internal static string? Relative(string root, string path)
     {
         var relative = Path.GetRelativePath(root, path);
         return relative == "." || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative)

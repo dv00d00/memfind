@@ -274,6 +274,21 @@ internal static class QueryHost
     private static void StartHost(string store, ModelSpec spec, bool gpu)
     {
         var spawn = Stopwatch.StartNew();
+        List<string> args = ["serve", "--store", store, "--model", spec.Key, "--threads", Embedder.QueryThreads.ToString()];
+        if (gpu)
+        {
+            args.Add("--gpu");
+        }
+
+        if (Detach(args))
+        {
+            Started[spec] = $"started({spawn.ElapsedMilliseconds}ms)";
+        }
+    }
+
+    /// <summary>Starts this executable with <paramref name="args" />, holding none of the caller's standard streams.</summary>
+    internal static bool Detach(IEnumerable<string> args)
+    {
         var executable = Environment.ProcessPath!;
         var entry = EntryPath(executable);
         var windows = OperatingSystem.IsWindows();
@@ -292,23 +307,13 @@ internal static class QueryHost
             start.ArgumentList.Add(entry);
         }
 
-        start.ArgumentList.Add("serve");
-        start.ArgumentList.Add("--store");
-        start.ArgumentList.Add(store);
-        start.ArgumentList.Add("--model");
-        start.ArgumentList.Add(spec.Key);
-        start.ArgumentList.Add("--threads");
-        start.ArgumentList.Add(Embedder.QueryThreads.ToString());
-        if (gpu)
+        foreach (var arg in args)
         {
-            start.ArgumentList.Add("--gpu");
+            start.ArgumentList.Add(arg);
         }
 
         using var process = Process.Start(start);
-        if (process is not null)
-        {
-            Started[spec] = $"started({spawn.ElapsedMilliseconds}ms)";
-        }
+        return process is not null;
     }
 
     /// <summary>
