@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using GemmaCpu;
+using MemFind.Chats;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -306,6 +307,7 @@ internal static class QueryHost
         catch (AbandonedMutexException) { }
 
         var embedder = LoadQueryEmbedder(spec, gpu);
+        ChatPrefixMatrix.Resident = true;
         var last = Environment.TickCount64;
         for (var i = 0; i < PipeInstances; i++)
         {

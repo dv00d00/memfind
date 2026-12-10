@@ -7,8 +7,13 @@ namespace MemFind.Search;
 /// <summary>The WAL database for model vectors, source anchors, full-text indexes and document collections.</summary>
 internal static class SearchDatabase
 {
-    /// <summary>Layout of memfind.db; schemas 3 and 4 migrate in place, older ones are rebuilt by <c>index</c>.</summary>
-    public const int SchemaVersion = 5;
+    /// <summary>Layout of memfind.db; schemas 3 to 5 migrate in place, older ones are rebuilt by <c>index</c>.</summary>
+    public const int SchemaVersion = 6;
+
+    /// <summary>Bytes of each chat vector that chat_prefix holds: a Matryoshka prefix of the int8 vector.</summary>
+    public const int ChatPrefix = 256;
+
+    private const string ChatStampKey = "chat_vec_version";
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
@@ -162,7 +167,7 @@ internal static class SearchDatabase
             Console.Error.WriteLine(
                 $"Rebuilding search index schema {version} for schema {SchemaVersion}."
             );
-            SqliteSchema.Apply(db, "search-v5-rebuild");
+            SqliteSchema.Apply(db, "search-v6-rebuild");
         }
 
         // Schema 3 stored float32 vectors; converted in place, they are copied at a quarter of the size.
@@ -178,7 +183,7 @@ internal static class SearchDatabase
             Db.Exec(db, "ALTER TABLE doc_vec RENAME TO doc_vec_v4; DROP TABLE chat_files");
         }
 
-        SqliteSchema.Apply(db, "search-v5");
+        SqliteSchema.Apply(db, "search-v6");
         SqliteVectors.Load(db);
         if (version is 3 or 4)
         {
@@ -190,8 +195,20 @@ internal static class SearchDatabase
             );
         }
 
+        // Schema 6 adds chat_prefix: the leading bytes of the stored vectors, so nothing is embedded again.
+        if (version is >= 3 and <= 5)
+        {
+            Db.Exec(
+                db,
+                "INSERT INTO chat_prefix(id, vec) SELECT id, substr(vec, 1, $bytes) FROM chats ORDER BY id",
+                ("$bytes", ChatPrefix)
+            );
+            BumpChatStamp(db);
+        }
+
         transaction.Commit();
-        if (version > 0)
+        // Schema 5 to 6 only appends pages, so there is nothing to compact.
+        if (version is > 0 and < 5)
         {
             Vacuum(db, version);
         }
@@ -251,14 +268,34 @@ internal static class SearchDatabase
                 DELETE FROM memories;
                 INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
                 DELETE FROM chats;
+                DELETE FROM chat_prefix;
                 DELETE FROM chat_files;
                 DELETE FROM doc_vec;
                 DELETE FROM settings WHERE key IN ('include_agents', 'sources', 'built_at');
                 """);
+            BumpChatStamp(db);
         }
 
         Set(db, "dim", spec.Dim.ToString());
         Set(db, "model", spec.Name);
+    }
+
+    /// <summary>The chat stamp: it changes in every transaction that writes chat rows. One point query on settings.</summary>
+    public static long? ChatStamp(SqliteConnection db)
+    {
+        return Setting(db, ChatStampKey) is { } stamp ? long.Parse(stamp) : null;
+    }
+
+    /// <summary>
+    ///     Moves the chat stamp on, inside the caller's transaction. A new stamp starts at a random value, so a recreated
+    ///     database does not repeat a stamp that a host holds.
+    /// </summary>
+    public static void BumpChatStamp(SqliteConnection db)
+    {
+        Db.Exec(db, """
+            INSERT INTO settings(key, value) VALUES ($key, random() & 9007199254740991)
+            ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
+            """, ("$key", ChatStampKey));
     }
 
     private static long FileBytes(SqliteConnection db)

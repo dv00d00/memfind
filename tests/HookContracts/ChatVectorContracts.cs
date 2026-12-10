@@ -35,9 +35,11 @@ internal static class ChatVectorContracts
             appended.Work.From == before.Length && appended.Items.Single().Line == 3,
             "append resumes at the last complete UTF-8 boundary"
         );
+        var stamp = SearchDatabase.ChatStamp(db);
         Publish(first, appended);
+        Check(stamp is not null && SearchDatabase.ChatStamp(db) == stamp + 1, "a chat write moves the stamp");
         var after = State(first);
-        Check(after.Id == before.Id && after.Length == after.FileSize && after.ItemsCount == 2, "append updates one checkpoint");
+        Check(after.Id == before.Id && after.Length == after.FileSize && after.ItemsCount == 2 && Paired(db), "append updates one checkpoint");
         Check(Stored(db, first, 2) == "résumé" && Stored(db, first, 3) == "unfinished" && Text("résumé") == 1 && Text("unfinished") == 1,
             "append preserves both anchors and their full text");
 
@@ -53,19 +55,19 @@ internal static class ChatVectorContracts
         }
         catch (SqliteException exception) when (exception.SqliteErrorCode == 19)
         {
-            Check(State(first).Length == after.Length && Stored(db, first, 3) == "unfinished", "failed publication rolls back");
+            Check(State(first).Length == after.Length && Stored(db, first, 3) == "unfinished" && Paired(db), "failed publication rolls back");
         }
 
         Publish(first, rewritten);
-        Check(State(first).ItemsCount == 1 && Stored(db, first, 3) == null, "replacement drops old anchors");
+        Check(State(first).ItemsCount == 1 && Stored(db, first, 3) == null && Paired(db), "replacement drops old anchors");
         Check(Text(new string('r', 200)) == 1 && Text("résumé") == 0 && Text("unfinished") == 0, "replacement rewrites the full text");
 
         var rebuilt = Prepare(null);
         ChatIndex.Publish(db, first, false, TranscriptSources.Codex, true, [], [rebuilt], Vectors(first, 1));
-        Check(!ChatIndex.LoadState(store, first).IncludeAgents, "rebuild commits config with replacement");
+        Check(!ChatIndex.LoadState(store, first).IncludeAgents && Paired(db), "rebuild commits config with replacement");
         File.Delete(transcript);
         ChatIndex.Publish(db, first, false, TranscriptSources.Codex, false, [State(first).Id], [], []);
-        Check(!ChatIndex.Ready(db, first) && Text(new string('r', 200)) == 0, "deletion drops vectors and full text");
+        Check(!ChatIndex.Ready(db, first) && Text(new string('r', 200)) == 0 && Paired(db), "deletion drops vectors and full text");
         Check(File.ReadAllText(legacy) == "broken old vector file", "legacy sidecar was ignored");
 
         File.WriteAllText(transcript, complete + Message("next active turn"));
@@ -112,6 +114,14 @@ internal static class ChatVectorContracts
                          JOIN chat_files f ON f.id = r.file_id
                          WHERE r.line = $line
                          """, ("$line", line)) as string;
+
+    /// <summary>Whether chat_prefix holds the leading bytes of every chats vector and nothing else.</summary>
+    private static bool Paired(SqliteConnection db)
+        => Db.Scalar(db, """
+                         SELECT (SELECT count(*) FROM chats) = (SELECT count(*) FROM chat_prefix)
+                            AND NOT EXISTS (SELECT 1 FROM chats r LEFT JOIN chat_prefix p ON p.id = r.id
+                                            WHERE p.vec IS NOT substr(r.vec, 1, $bytes))
+                         """, ("$bytes", SearchDatabase.ChatPrefix)) is 1L;
 
     private static string Message(string text) =>
         $$$"""{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"{{{text}}}"}]}}""";

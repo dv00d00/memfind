@@ -148,15 +148,17 @@ internal static class SchemaContracts
             string? Rows(string sql) => Db.Scalar(search, sql)?.ToString();
             var checks = new (string Sql, string Expected)[]
             {
-                ("PRAGMA user_version", "5"),
+                ("PRAGMA user_version", "6"),
                 ("SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts_%' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name)",
-                    "chat_files,chat_fts,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"),
-                ("SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings ORDER BY key)",
+                    "chat_files,chat_fts,chat_prefix,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"),
+                ("SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings WHERE key <> 'chat_vec_version' ORDER BY key)",
                     $"built_at=built,dim={ModelSpec.Gemma.Dim},include_agents=0,model={ModelSpec.Gemma.Name},sources=1"),
                 ("SELECT group_concat(id || ':' || path) FROM chat_files", "7:a.jsonl"),
                 ("SELECT group_concat(id || ':' || file_id || ':' || preview || ':' || length(vec)) FROM chats",
                     $"10:7:alpha:{ModelSpec.Gemma.Dim},11:7:gamma:{ModelSpec.Gemma.Dim}"),
                 ("SELECT group_concat(rowid) FROM chat_fts WHERE chat_fts MATCH 'alpha OR gamma OR beta OR delta'", "10,11"),
+                ("SELECT count(*) FROM settings WHERE key = 'chat_vec_version' AND CAST(value AS INTEGER) >= 0", "1"),
+                ("SELECT group_concat(id || ':' || length(vec)) FROM chat_prefix", $"10:{SearchDatabase.ChatPrefix},11:{SearchDatabase.ChatPrefix}"),
                 ("SELECT group_concat(id || ':' || file || ':' || title || ':' || length(vec)) FROM memories", $"5:m.md:title:{ModelSpec.Gemma.Dim}"),
                 ("SELECT group_concat(rowid) FROM memory_fts WHERE memory_fts MATCH 'membody'", "5"),
                 ("SELECT group_concat(passage_id || ':' || length(v)) FROM doc_vec", $"3:{ModelSpec.Gemma.Dim}"),
