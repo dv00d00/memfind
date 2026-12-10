@@ -1,3 +1,27 @@
+// EmbeddingGemma-300m, as Google describes it, with the sizes this ONNX export uses.
+// Sources: [paper] arXiv 2509.20354 section 2.1; [gemma3] arXiv 2503.19786 section 2;
+// [card] gemma.ai EmbeddingGemma model card; [graph] onnx-community model_quantized.onnx, as Model.cs checks it.
+//
+// def embed(ids):                       # BOS, "task: search result | query: " + text, EOS; at most 2048 [card]
+//     x = token_table[ids] * sqrt(768)                  # vocabulary 262144 [gemma3]; scale [graph]
+//     for i in range(24):                               # 24 layers, width 768 [paper]
+//         is_global = i % 6 == 5                        # 5 local : 1 global [gemma3]; global at 5, 11, 17, 23 [graph]
+//         h = rms_norm(x)                               # norm before the block [gemma3]
+//         q = h @ Wq                                    # 3 heads x 256 [graph]
+//         k = h @ Wk; v = h @ Wv                        # 1 shared head x 256: grouped-query attention [gemma3], sizes [graph]
+//         q, k = rms_norm(q), rms_norm(k)               # QK-norm, per head [gemma3]
+//         q, k = rope(q, k, base=1e6 if is_global else 1e4)   # [gemma3]
+//         a = softmax(q @ k.T / 16 + padding_mask) @ v  # bidirectional [paper]; 1/16 = 1/sqrt(256); no sliding window in this graph [graph]
+//         x = x + rms_norm(a @ Wo)                      # norm after the block [gemma3]
+//         h = rms_norm(x)
+//         f = (gelu_tanh(h @ Wgate) * (h @ Wup)) @ Wdown    # 768 -> 1152 -> 768 [graph]
+//         x = x + rms_norm(f)
+//     x = rms_norm(x)                                   # final norm [graph]
+//     p = mean(x over tokens)                           # mean pooling [paper]
+//     e = (p @ G) @ F                                   # 768 -> 3072 -> 768, no activation [paper]
+//     return e / sqrt(sum(e * e) + 1e-6)                # L2 [graph]; MRL: keep e[:512|256|128], then renormalise [card]
+
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -5,1157 +29,694 @@ using static GemmaCpu.GemmaModel;
 
 namespace GemmaCpu;
 
-/// <summary>A spin barrier for the workers of one region; the three fields sit on separate cache lines.</summary>
-[StructLayout(LayoutKind.Explicit, Size = 192)]
-internal struct SpinBarrier
+/// <summary>
+///     A spin barrier for the workers of one region; the three fields sit on separate cache lines.
+///     System.Threading.Barrier measured -13.6% to +13.6% p50 against it on a loaded machine, inside the noise; rerun pending.
+/// </summary>
+[StructLayout(LayoutKind.Explicit, Size = 256)]
+internal sealed class SpinBarrier
 {
-    [FieldOffset(0)] public int Arrived;
-    [FieldOffset(64)] public int Generation;
-    [FieldOffset(128)] public int Count;
+    [FieldOffset(64)] private int _arrived;
+    [FieldOffset(128)] private int _generation;
+    [FieldOffset(192)] private readonly int _count;
 
-    public static unsafe void Wait(SpinBarrier* b)
+    public SpinBarrier(int count)
     {
-        var generation = Volatile.Read(ref b->Generation);
-        if (Interlocked.Increment(ref b->Arrived) == b->Count)
+        _count = count;
+    }
+
+    public void Wait()
+    {
+        var generation = Volatile.Read(ref _generation);
+        if (Interlocked.Increment(ref _arrived) == _count)
         {
-            b->Arrived = 0;
-            Volatile.Write(ref b->Generation, generation + 1);
+            _arrived = 0;
+            Volatile.Write(ref _generation, generation + 1);
             return;
         }
 
-        while (Volatile.Read(ref b->Generation) == generation)
+        while (Volatile.Read(ref _generation) == generation)
         {
             Thread.SpinWait(1);
         }
     }
 }
 
-/// <summary>One int8 matrix as the kernels see it, and where its product goes.</summary>
-internal unsafe struct Seg
+/// <summary>One int8 weight matrix as the kernels see it, and where its product goes.</summary>
+internal readonly struct Projection(QMatrix weight, float[]? output, int outputStride)
 {
-    public sbyte* W;
-    public int K;
-    public int N;
-    public float Scale;
-    public float ZpScale;
-    public float* C;
-    public int Ldc;
-
-    public static Seg Of(in QMatrix m, float* c, int ldc) => new()
-    {
-        W = m.Data, K = m.K, N = m.N, Scale = m.Scale, ZpScale = m.Scale * m.ZeroPoint, C = c, Ldc = ldc,
-    };
+    public QMatrix Weight { get; } = weight;
+    public float[]? Output { get; } = output;
+    public int OutputStride { get; } = outputStride;
+    public int Blocks => Weight.Columns / 16;
+    public float ZeroPointScale => Weight.Scale * Weight.ZeroPoint;
 }
 
 /// <summary>
 ///     Pulls this worker's share of the next region's weights into L2 a few rows at a time, spread over the
 ///     current region's kernel calls, so the DRAM stream overlaps compute instead of stalling the first tile.
 /// </summary>
-internal unsafe struct Lookahead
+internal ref struct Lookahead
 {
-    private Seg* _segs;
-    private int _count, _i, _k, _t, _threads;
-    private long _lo, _hi;
+    private Projection[] _projections;
+    private ReadOnlySpan<sbyte> _weights;
+    private int _count, _index, _row, _worker, _threads;
+    private int _from, _to;
     public int Rows;
 
-    public static readonly bool On = Environment.GetEnvironmentVariable("GEMMA_LOOKAHEAD") != "0";
-
-    public void Init(Seg* segs, int count, int t, int threads)
+    public void Init(Projection[] projections, int count, int worker, int threads)
     {
-        _segs = segs;
-        _count = On ? count : 0;
-        _t = t;
+        _projections = projections;
+        _count = count;
+        _worker = worker;
         _threads = threads;
         Rows = 0;
         for (var i = 0; i < _count; i++)
         {
-            var (from, to) = Share(segs, count, i, t, threads);
-            Rows += from < to ? segs[i].K : 0;
+            var (from, to) = Share(projections.AsSpan(0, count), i, worker, threads);
+            Rows += from < to ? projections[i].Weight.Rows : 0;
         }
 
-        _i = -1;
-        NextSeg();
+        _index = -1;
+        NextProjection();
     }
 
-    private void NextSeg()
+    private void NextProjection()
     {
-        while (++_i < _count)
+        while (++_index < _count)
         {
-            var (from, to) = Share(_segs, _count, _i, _t, _threads);
+            var (from, to) = Share(_projections.AsSpan(0, _count), _index, _worker, _threads);
             if (from < to)
             {
-                _lo = from * 16L;
-                _hi = to * 16L;
-                _k = 0;
+                _weights = _projections[_index].Weight.Data;
+                _from = from * 16;
+                _to = to * 16;
+                _row = 0;
                 return;
             }
         }
     }
 
-    /// <summary>Prefetch the next n rows of the share.</summary>
-    public void Step(int n)
+    /// <summary>Prefetch the next rows rows of the share.</summary>
+    public void Step(int rows)
     {
-        for (; n > 0 && _i < _count; n--)
+        for (; rows > 0 && _index < _count; rows--)
         {
-            var row = (byte*)_segs[_i].W + (long)_k * _segs[_i].N;
-            for (var p = (byte*)((nint)(row + _lo) & ~63); p < row + _hi; p += 64)
+            var columns = _projections[_index].Weight.Columns;
+            Prefetch.ToL2(_weights.Slice(_row * columns + _from, _to - _from));
+            if (++_row == _projections[_index].Weight.Rows)
             {
-                System.Runtime.Intrinsics.X86.Sse.Prefetch1(p);
-            }
-
-            if (++_k == _segs[_i].K)
-            {
-                NextSeg();
+                NextProjection();
             }
         }
     }
 
-    /// <summary>The column blocks of segs[i] that worker t computes, when the blocks of all segments are split as one list.</summary>
-    public static (int From, int To) Share(Seg* segs, int count, int i, int t, int threads)
+    /// <summary>The column blocks of projections[index] that worker computes, when the blocks of all projections are split as one list.</summary>
+    public static (int From, int To) Share(ReadOnlySpan<Projection> projections, int index, int worker, int threads)
     {
         int total = 0, first = 0;
-        for (var s = 0; s < count; s++)
+        for (var p = 0; p < projections.Length; p++)
         {
-            total += segs[s].N / 16;
-            first += s < i ? segs[s].N / 16 : 0;
+            total += projections[p].Blocks;
+            first += p < index ? projections[p].Blocks : 0;
         }
 
-        var (b0, b1) = Workers.Split(total, t, threads);
-        return (Math.Max(b0, first) - first, Math.Min(b1, first + segs[i].N / 16) - first);
+        var (from, to) = Workers.Split(total, worker, threads);
+        return (Math.Max(from, first) - first, Math.Min(to, first + projections[index].Blocks) - first);
     }
 }
 
 /// <summary>
-///     Hands a worker the column blocks it computes: its fixed share, or (GEMMA_DYNAMIC=1) chunks of two blocks
-///     claimed from a shared counter, so a worker slowed by another process takes fewer blocks instead of
-///     holding the others at the barrier. On this machine the two were within run-to-run noise.
+///     Every step runs on the pool, five regions per layer. Norms, residual adds and Gelu * up are fused into the
+///     products they feed or follow; the embedding gather dequantises and scales in one FMA.
 /// </summary>
-internal unsafe struct Claimer
+internal sealed class FusedEngine : IDisposable
 {
-    public const int Chunk = 2;
-    public static readonly bool Dynamic = Environment.GetEnvironmentVariable("GEMMA_DYNAMIC") == "1";
-    private int* _counter;
-    private int _total, _next, _end;
+    /// <summary>Row stride of values: 256 + 16 floats, so its rows do not all fall into the same few cache sets.</summary>
+    private const int ValueStride = KvDim + 16;
 
-    public void Init(Job* j, int t, int total)
-    {
-        _counter = j->Counter;
-        _total = total;
-        (_next, _end) = Dynamic ? (0, 0) : Workers.Split(total, t, j->T);
-    }
+    /// <summary>Query tiles that share one pass over keys and values.</summary>
+    private const int AttentionGroup = 4;
 
-    public bool Next(out int from, out int to)
-    {
-        if (!Dynamic)
-        {
-            (from, to) = (_next, _end);
-            _next = _end;
-            return from < to;
-        }
-
-        from = Interlocked.Add(ref *_counter, Chunk) - Chunk;
-        to = Math.Min(from + Chunk, _total);
-        return from < _total;
-    }
-
-    /// <summary>The segment and its block for global block g.</summary>
-    public static Seg* Locate(Seg* segs, int count, int g, out int blk)
-    {
-        for (var i = 0; i < count; i++)
-        {
-            var blocks = segs[i].N / 16;
-            if (g < blocks)
-            {
-                blk = g;
-                return segs + i;
-            }
-
-            g -= blocks;
-        }
-
-        throw new ArgumentOutOfRangeException(nameof(g));
-    }
-}
-
-/// <summary>Everything a region needs, in unmanaged memory so the static work functions can read it.</summary>
-internal unsafe struct Job
-{
-    public int S, Pad, Ld, T; // Pad: keys rounded up to 16; Ld = Pad + 16, the row stride of K^T and scores
-    public SpinBarrier* Bar;
-    public float* H, X, RowSum, Q, K, Kt, V, Attn, D, Act, Scores, GateTiles;
-    public Seg Sq, Sk, Sv, So, Sg, Su, Sd, D1, D2;
-    public Seg Next0, Next1, Next2; // the next region's matrices, for Lookahead; consecutive, read as Seg*
-    public int NextCount;
-    public float* InNorm, QNorm, KNorm, PostAttn, PreFf, PostFf, NextNorm;
-    public sbyte* Cos, Sin;
-    public float CosScale, SinScale, CosZp, SinZp;
-    public float Eps, AttnScale;
-    public int* Ids;
-    public sbyte* Embed;
-    public float EmbedMul, EmbedAdd;
-    public float* Pool;
-    public float InvCount;
-    public sbyte* XQ;   // int8 mode: the quantised A matrix of the next product, row stride Ffn bytes
-    public float* XD;   // its block scales, row stride Ffn / 32
-    public sbyte* Pack; // per worker: one packed 16-column weight block
-    public float* Acc;  // per worker: one 4 x 16 float accumulator tile
-    public int Region;  // bit of the running region: 1 qkv, 2 o, 4 gate/up, 8 down
-    public short* XS;   // int16 mode: the quantised A matrix, row stride Ffn
-    public float* XScale; // its scale per row
-    public short* Pack16; // per worker: one block packed as int16 pairs
-    public int* Counter;  // the next unclaimed block of the running region, for Claimer
-    public float* Tmp;    // per worker: Ffn floats of scratch for the TensorPrimitives path
-}
-
-/// <summary>
-///     Milestone 3: every step runs on the pool, five regions per layer. Norms, residual adds and Gelu * up are
-///     fused into the products they feed or follow; the embedding gather dequantises and scales in one FMA.
-/// </summary>
-internal sealed unsafe class FusedEngine : IDisposable
-{
-    private readonly GemmaModel _m;
-    private readonly Workers _w;
-    private readonly Job* _j;
-    private int _capacity;
+    private readonly GemmaModel _model;
+    private readonly Workers _workers;
+    private readonly int _threads;
+    private readonly SpinBarrier _barrier;
+    private readonly Action<int> _embedTokens, _projectQueryKeyValue, _attend, _projectAttention, _gateUp, _projectDown, _poolAndProject;
     private bool _disposed;
 
-    public FusedEngine(GemmaModel m, int threads)
+    // Activations, sized for _capacity tokens; rows are tokens.
+    private int _capacity;
+    private float[] _hidden = [];         // x, [tokens, 768]
+    private float[] _normed = [];         // h = rms_norm(x), [tokens, 768]; the left matrix of q/k/v and gate/up
+    private float[] _rowSums = [];        // the sum of each row of the next product's left matrix
+    private float[] _queries = [];        // q, [tokens * 3, 256]
+    private float[] _keys = [];           // k, [tokens, 256]
+    private float[] _keysTransposed = []; // k.T, [256, padded tokens + 16]
+    private float[] _values = [];         // v, [tokens, ValueStride]
+    private float[] _scores = [];         // per worker: softmax(q @ k.T / 16) for AttentionGroup tiles of 6 query rows
+    private float[] _attention = [];      // a, [tokens * 3, 256]
+    private float[] _blockOutput = [];    // a @ Wo, then f, [tokens, 768]; each is normed into x right after
+    private float[] _gate = [];           // per worker: h @ Wgate for one 16-column block, [tokens, 16]
+    private float[] _up = [];             // h @ Wup, then gelu_tanh(gate) * up in place, [tokens, 1152]
+    private float[] _scratch = [];        // per worker: 1152 floats for TensorSteps.GeluMulTile
+    private readonly float[] _pooled = new float[Hidden];      // p
+    private readonly float[] _expanded = new float[DenseDim];  // p @ G
+    private readonly float[] _projected = new float[Hidden];   // e = (p @ G) @ F
+
+    // The running pass.
+    private int[] _ids = [];
+    private int _tokens, _paddedTokens, _scoreStride; // _paddedTokens: rounded up to 16; _scoreStride = that + 16, the row stride of k.T and scores
+    private float _poolScale;
+    private Layer _layer = null!;
+    private NormWeight _inputNorm, _nextNorm;
+    private readonly Projection[] _queryKeyValue = new Projection[3];
+    private Projection _attentionOutput, _gateProjection, _upProjection, _downProjection;
+    private readonly Projection _dense1, _dense2;
+    private readonly Projection[] _next = new Projection[3]; // the next region's matrices, for Lookahead
+    private int _nextCount;
+
+    public FusedEngine(GemmaModel model, int threads)
     {
-        if (AttnGroup < 1)
-        {
-            throw new ArgumentException($"GEMMA_ATTN_GROUP is {AttnGroup}; it must be at least 1");
-        }
-
-        var bs = Int8Kernels.BlockSize;
-        if (bs < 32 || bs % 32 != 0 || Hidden % bs != 0 || Ffn % bs != 0)
-        {
-            throw new ArgumentException($"GEMMA_QBLOCK is {bs}; it must be a multiple of 32 that divides {Hidden} and {Ffn}");
-        }
-
-        _m = m;
-        _w = new Workers(threads);
-        _j = (Job*)NativeMemory.AlignedAlloc((nuint)sizeof(Job), 64);
-        NativeMemory.Clear(_j, (nuint)sizeof(Job));
-        _j->T = threads;
-        _j->Counter = (int*)NativeMemory.AlignedAlloc(64, 64);
-        _j->Bar = (SpinBarrier*)NativeMemory.AlignedAlloc((nuint)sizeof(SpinBarrier), 64);
-        *_j->Bar = new SpinBarrier { Count = threads };
-        _j->Pool = Alloc(Hidden);
-        _j->D1 = Seg.Of(m.Dense1, Alloc(DenseDim), DenseDim);
-        _j->D2 = Seg.Of(m.Dense2, Alloc(Hidden), Hidden);
-        _j->Embed = m.Embed.Data;
-        _j->EmbedMul = m.Embed.Scale * m.EmbedScale;
-        _j->EmbedAdd = -m.Embed.ZeroPoint * _j->EmbedMul;
-        _j->Eps = m.Epsilon;
-        _j->AttnScale = m.AttentionScale;
+        _model = model;
+        _threads = threads;
+        _workers = new Workers(threads);
+        _barrier = new SpinBarrier(threads);
+        _dense1 = new Projection(model.Dense1, _expanded, DenseDim);
+        _dense2 = new Projection(model.Dense2, _projected, Hidden);
+        _embedTokens = EmbedTokens;
+        _projectQueryKeyValue = ProjectQueryKeyValue;
+        _attend = Attend;
+        _projectAttention = ProjectAttention;
+        _gateUp = GateUp;
+        _projectDown = ProjectDown;
+        _poolAndProject = PoolAndProject;
     }
 
-    public Workers Pool => _w;
+    public Workers Pool => _workers;
 
-    /// <summary>GEMMA_INT8=1: products use int8 activations (milestone 4); otherwise float activations.</summary>
-    public static readonly bool Int8 = Environment.GetEnvironmentVariable("GEMMA_INT8") == "1";
-
-    /// <summary>GEMMA_INT16=1: products use int16 activations times int8 weights through vpmaddwd.</summary>
-    public static readonly bool Int16 = Environment.GetEnvironmentVariable("GEMMA_INT16") == "1";
-
-    /// <summary>Debugging: which regions use int8 products (GEMMA_INT8_MASK, bits as Job.Region).</summary>
-    private static readonly int Int8Mask = int.TryParse(Environment.GetEnvironmentVariable("GEMMA_INT8_MASK"), out var mask) ? mask : 15;
-
-    /// <summary>Debugging: when set, receives layer 0's q product.</summary>
-    public static float[]? Capture;
-
-    private const int QLd = Ffn;
-    private const int DLd = Ffn / 32;
-    private const int PackBytes = Ffn * 16;
-
-    /// <summary>Row stride of V: 256 + 16 floats, so its rows do not all fall into the same few cache sets.</summary>
-    private const int VLd = KvDim + 16;
-
-    /// <summary>Query tiles that share one pass over K and V (GEMMA_ATTN_GROUP).</summary>
-    private static readonly int AttnGroup = int.TryParse(Environment.GetEnvironmentVariable("GEMMA_ATTN_GROUP"), out var g) ? g : 4;
-
-
-    /// <summary>GEMMA_HOT=1: every layer reuses layer 0's weights, so they stay in cache. Timing experiments only.</summary>
-    private static readonly bool Hot = Environment.GetEnvironmentVariable("GEMMA_HOT") == "1";
-
-    private static float* Alloc(long floats)
+    /// <summary>Grows the activations to tokens rows; the old set stays until the new one is complete.</summary>
+    private void Ensure(int tokens)
     {
-        var p = (float*)NativeMemory.AlignedAlloc((nuint)(floats * 4), 64);
-        NativeMemory.Clear(p, (nuint)(floats * 4));
-        return p;
-    }
-
-    private void Ensure(int s)
-    {
-        if (s <= _capacity)
+        if (tokens <= _capacity)
         {
             return;
         }
 
-        var pad = (s + 15) & ~15;
-        var fresh = default(Job);
-        fresh.T = _j->T;
-        var j = &fresh;
-        try
-        {
-            j->H = Alloc(s * Hidden);
-            j->X = Alloc(s * Ffn);
-            j->RowSum = Alloc(s);
-            j->Q = Alloc(s * QDim);
-            j->K = Alloc(s * KvDim);
-            j->Kt = Alloc(KvDim * (pad + 16));
-            j->V = Alloc(s * VLd);
-            j->Attn = Alloc(s * QDim);
-            j->D = Alloc(s * Hidden);
-            j->Act = Alloc(s * Ffn);
-            j->Scores = Alloc(j->T * AttnGroup * 6 * (pad + 16));
-            j->GateTiles = Alloc(j->T * s * 16);
-            j->Ids = (int*)NativeMemory.AlignedAlloc((nuint)(s * 4), 64);
-            j->XQ = (sbyte*)NativeMemory.AlignedAlloc((nuint)(s * QLd), 64);
-            j->XD = Alloc(s * DLd);
-            j->Pack = (sbyte*)NativeMemory.AlignedAlloc((nuint)(j->T * PackBytes), 64);
-            j->Acc = Alloc(j->T * 64);
-            j->Tmp = Alloc(j->T * Ffn);
-            j->XS = (short*)NativeMemory.AlignedAlloc((nuint)(s * QLd * 2), 64);
-            j->XScale = Alloc(s);
-            j->Pack16 = (short*)NativeMemory.AlignedAlloc((nuint)(j->T * Ffn * 32), 64);
-        }
-        catch
-        {
-            Free(j);
-            throw;
-        }
+        var padded = (tokens + 15) & ~15;
+        var hidden = new float[tokens * Hidden];
+        var normed = new float[tokens * Hidden];
+        var rowSums = new float[tokens];
+        var queries = new float[tokens * QDim];
+        var keys = new float[tokens * KvDim];
+        var keysTransposed = new float[KvDim * (padded + 16)];
+        var values = new float[tokens * ValueStride];
+        var scores = new float[_threads * AttentionGroup * 6 * (padded + 16)];
+        var attention = new float[tokens * QDim];
+        var blockOutput = new float[tokens * Hidden];
+        var gate = new float[_threads * tokens * 16];
+        var up = new float[tokens * Ffn];
+        var scratch = new float[_threads * Ffn];
 
-        Free(_j);
-        var job = _j;
-        job->H = j->H;
-        job->X = j->X;
-        job->RowSum = j->RowSum;
-        job->Q = j->Q;
-        job->K = j->K;
-        job->Kt = j->Kt;
-        job->V = j->V;
-        job->Attn = j->Attn;
-        job->D = j->D;
-        job->Act = j->Act;
-        job->Scores = j->Scores;
-        job->GateTiles = j->GateTiles;
-        job->Ids = j->Ids;
-        job->XQ = j->XQ;
-        job->XD = j->XD;
-        job->Pack = j->Pack;
-        job->Acc = j->Acc;
-        job->Tmp = j->Tmp;
-        job->XS = j->XS;
-        job->XScale = j->XScale;
-        job->Pack16 = j->Pack16;
-        _capacity = s;
-    }
-
-    /// <summary>Frees the scratch buffers of job; the ones never allocated are null.</summary>
-    private static void Free(Job* job)
-    {
-        NativeMemory.AlignedFree(job->H);
-        NativeMemory.AlignedFree(job->X);
-        NativeMemory.AlignedFree(job->RowSum);
-        NativeMemory.AlignedFree(job->Q);
-        NativeMemory.AlignedFree(job->K);
-        NativeMemory.AlignedFree(job->Kt);
-        NativeMemory.AlignedFree(job->V);
-        NativeMemory.AlignedFree(job->Attn);
-        NativeMemory.AlignedFree(job->D);
-        NativeMemory.AlignedFree(job->Act);
-        NativeMemory.AlignedFree(job->Scores);
-        NativeMemory.AlignedFree(job->GateTiles);
-        NativeMemory.AlignedFree(job->Ids);
-        NativeMemory.AlignedFree(job->XQ);
-        NativeMemory.AlignedFree(job->XD);
-        NativeMemory.AlignedFree(job->Pack);
-        NativeMemory.AlignedFree(job->Acc);
-        NativeMemory.AlignedFree(job->XS);
-        NativeMemory.AlignedFree(job->XScale);
-        NativeMemory.AlignedFree(job->Pack16);
-        NativeMemory.AlignedFree(job->Tmp);
+        _hidden = hidden;
+        _normed = normed;
+        _rowSums = rowSums;
+        _queries = queries;
+        _keys = keys;
+        _keysTransposed = keysTransposed;
+        _values = values;
+        _scores = scores;
+        _attention = attention;
+        _blockOutput = blockOutput;
+        _gate = gate;
+        _up = up;
+        _scratch = scratch;
+        _capacity = tokens;
     }
 
     public float[] Embed(int[] ids)
     {
-        var s = ids.Length;
-        Ensure(s);
-        var j = _j;
-        j->S = s;
-        j->Pad = (s + 15) & ~15;
-        j->Ld = j->Pad + 16;
-        j->InvCount = 1f / MathF.Max(s, _m.PoolClamp);
-        for (var t = 0; t < s; t++)
-        {
-            j->Ids[t] = ids[t];
-        }
-
-        j->InNorm = _m.Layers[0].InputNorm;
-        var p = Profile.Start();
-        _w.Run(&StartWork, (nint)j);
-        p = Profile.Lap(p, "embed");
+        var tokens = ids.Length;
+        Ensure(tokens);
+        _ids = ids;
+        _tokens = tokens;
+        _paddedTokens = (tokens + 15) & ~15;
+        _scoreStride = _paddedTokens + 16;
+        _poolScale = 1f / MathF.Max(tokens, _model.PoolClamp);
+        _inputNorm = _model.Layers[0].InputNorm;
+        _workers.Run(_embedTokens);
         for (var i = 0; i < LayerCount; i++)
         {
-            var l = _m.Layers[Hot ? 0 : i];
-            j->Sq = Seg.Of(l.Q, j->Q, QDim);
-            j->Sk = Seg.Of(l.K, j->K, KvDim);
-            j->Sv = Seg.Of(l.V, j->V, VLd);
-            j->So = Seg.Of(l.O, j->D, Hidden);
-            j->Sg = Seg.Of(l.Gate, null, 16);
-            j->Su = Seg.Of(l.Up, j->Act, Ffn);
-            j->Sd = Seg.Of(l.Down, j->D, Hidden);
-            j->QNorm = l.QNorm;
-            j->KNorm = l.KNorm;
-            j->PostAttn = l.PostAttentionNorm;
-            j->PreFf = l.PreFeedForwardNorm;
-            j->PostFf = l.PostFeedForwardNorm;
-            j->NextNorm = i + 1 < LayerCount ? _m.Layers[i + 1].InputNorm : _m.FinalNorm;
-            j->Cos = l.Cos.Data;
-            j->Sin = l.Sin.Data;
-            j->CosScale = l.Cos.Scale;
-            j->SinScale = l.Sin.Scale;
-            j->CosZp = l.Cos.ZeroPoint;
-            j->SinZp = l.Sin.ZeroPoint;
+            var layer = _layer = _model.Layers[i];
+            _queryKeyValue[0] = new Projection(layer.Query, _queries, QDim);
+            _queryKeyValue[1] = new Projection(layer.Key, _keys, KvDim);
+            _queryKeyValue[2] = new Projection(layer.Value, _values, ValueStride);
+            _attentionOutput = new Projection(layer.Output, _blockOutput, Hidden);
+            _gateProjection = new Projection(layer.Gate, null, 16);
+            _upProjection = new Projection(layer.Up, _up, Ffn);
+            _downProjection = new Projection(layer.Down, _blockOutput, Hidden);
+            _nextNorm = i + 1 < LayerCount ? _model.Layers[i + 1].InputNorm : _model.FinalNorm;
 
-            var next = i + 1 < LayerCount ? _m.Layers[Hot ? 0 : i + 1] : null;
-            Next(j->So);
-            j->Region = 1;
-            *j->Counter = 0;
-            _w.Run(&QkvWork, (nint)j);
-            if (i == 0 && Capture != null)
+            Next(_attentionOutput);
+            _workers.Run(_projectQueryKeyValue);
+            Next(_gateProjection, _upProjection);
+            _workers.Run(_attend);
+            Next(_downProjection);
+            _workers.Run(_projectAttention);
+            if (i + 1 < LayerCount)
             {
-                for (var c = 0; c < s * QDim; c++)
-                {
-                    Capture[c] = j->Q[c];
-                }
-            }
-
-            p = Profile.Lap(p, "qkv");
-            Next(j->Sg, j->Su);
-            _w.Run(&AttnWork, (nint)j);
-            p = Profile.Lap(p, "attention");
-            Next(j->Sd);
-            j->Region = 2;
-            *j->Counter = 0;
-            _w.Run(&OWork, (nint)j);
-            p = Profile.Lap(p, "o+norms");
-            if (next != null)
-            {
-                Next(Seg.Of(next.Q, null, 0), Seg.Of(next.K, null, 0), Seg.Of(next.V, null, 0));
+                var next = _model.Layers[i + 1];
+                Next(new Projection(next.Query, null, 0), new Projection(next.Key, null, 0), new Projection(next.Value, null, 0));
             }
             else
             {
-                Next(j->D1, j->D2);
+                Next(_dense1, _dense2);
             }
 
-            j->Region = 4;
-            *j->Counter = 0;
-            _w.Run(&GateUpWork, (nint)j);
-            p = Profile.Lap(p, "gate*up");
+            _workers.Run(_gateUp);
             Next();
-            j->Region = 8;
-            *j->Counter = 0;
-            _w.Run(&DownWork, (nint)j);
-            p = Profile.Lap(p, "down+norms");
+            _workers.Run(_projectDown);
         }
 
-        _w.Run(&TailWork, (nint)j);
-        var d2 = j->D2.C;
-        if (Tp.Best)
-        {
-            Profile.Lap(p, "tail");
-            return Tp.L2(d2, Hidden, _m.NormalizeEpsilon);
-        }
-
-        var sumSq = 0f;
-        for (var c = 0; c < Hidden; c++)
-        {
-            sumSq += d2[c] * d2[c];
-        }
-
-        var norm = MathF.Sqrt(sumSq + _m.NormalizeEpsilon);
-        var result = new float[Hidden];
-        for (var c = 0; c < Hidden; c++)
-        {
-            result[c] = d2[c] / norm;
-        }
-
-        Profile.Lap(p, "tail");
-        return result;
+        _workers.Run(_poolAndProject);
+        return TensorSteps.L2(_projected, _model.NormalizeEpsilon);
     }
 
-    private void Next(params ReadOnlySpan<Seg> segs)
+    private void Next(params ReadOnlySpan<Projection> projections)
     {
-        var j = _j;
-        j->NextCount = segs.Length;
-        var dst = &j->Next0;
-        for (var i = 0; i < segs.Length; i++)
-        {
-            dst[i] = segs[i];
-        }
+        _nextCount = projections.Length;
+        projections.CopyTo(_next);
     }
 
     // ---- regions -----------------------------------------------------------------------------------------
 
-    /// <summary>Gather the token rows, (q - zp) * scale * 27.71 as one FMA, then the first input norm.</summary>
-    private static void StartWork(nint ctx, int t)
+    /// <summary>x = token_table[ids] * sqrt(768), dequantised and scaled in one FMA; then layer 0's h = rms_norm(x).</summary>
+    private void EmbedTokens(int worker)
     {
-        var j = (Job*)ctx;
-        var (r0, r1) = Workers.Split(j->S, t, j->T);
-        var mul = Vector256.Create(j->EmbedMul);
-        var add = Vector256.Create(j->EmbedAdd);
-        for (var r = r0; r < r1; r++)
+        var (from, to) = Workers.Split(_tokens, worker, _threads);
+        var table = _model.Embed;
+        var scale = table.Scale * _model.EmbedScale;
+        var offset = -table.ZeroPoint * scale;
+        var multiplier = Vector256.Create(scale);
+        var addend = Vector256.Create(offset);
+        var tokenTable = table.Data;
+        var inputNorm = _inputNorm.Values;
+        for (var r = from; r < to; r++)
         {
-            var row = j->Embed + (long)j->Ids[r] * Hidden;
-            var h = j->H + r * Hidden;
-            if (Tp.On)
+            var row = tokenTable.Slice(_ids[r] * Hidden, Hidden);
+            var hidden = _hidden.AsSpan(r * Hidden, Hidden);
+            ref var rowStart = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(row));
+            ref var hiddenStart = ref MemoryMarshal.GetReference(hidden);
+            for (var c = 0; c < Hidden; c += 8)
             {
-                Tp.EmbedRow(row, h, Hidden, j->EmbedMul, j->EmbedAdd);
-                j->RowSum[r] = Tp.Norm(h, j->X + r * Hidden, j->InNorm, Hidden, j->Eps);
+                Vector256.StoreUnsafe(Fma.MultiplyAdd(Kernels.ToFloat(ref Unsafe.Add(ref rowStart, c)), multiplier, addend), ref hiddenStart, (nuint)c);
+            }
+
+            _rowSums[r] = Norm(hidden, _normed.AsSpan(r * Hidden, Hidden), inputNorm, _model.Epsilon);
+        }
+    }
+
+    /// <summary>q = h @ Wq; k = h @ Wk; v = h @ Wv.</summary>
+    private void ProjectQueryKeyValue(int worker)
+    {
+        Products(worker, _normed, _queryKeyValue);
+    }
+
+    /// <summary>
+    ///     q, k = rms_norm(q), rms_norm(k), then rope, row-parallel (k rows also transposed); then
+    ///     a = softmax(q @ k.T / 16) @ v over query-row tiles.
+    /// </summary>
+    private void Attend(int worker)
+    {
+        var tokens = _tokens;
+        var stride = _scoreStride;
+        var queryNorm = _layer.QueryNorm.Values;
+        var keyNorm = _layer.KeyNorm.Values;
+        var cos = _layer.Cos;
+        var sin = _layer.Sin;
+        var (from, to) = Workers.Split(tokens * (Heads + 1), worker, _threads);
+        for (var u = from; u < to; u++)
+        {
+            if (u < tokens * Heads)
+            {
+                NormRope(_queries.AsSpan(u * HeadDim, HeadDim), queryNorm, cos, sin, u / Heads);
             }
             else
             {
-                for (var c = 0; c < Hidden; c += 8)
-                {
-                    var q = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(row + c));
-                    Avx.Store(h + c, Fma.MultiplyAdd(q, mul, add));
-                }
-
-                j->RowSum[r] = Norm(h, j->X + r * Hidden, j->InNorm, Hidden, j->Eps);
-            }
-
-            Quantize(j, j->X + r * Hidden, Hidden, r);
-        }
-    }
-
-    /// <summary>int8 mode: quantise row r of the next product's A matrix; its row sum becomes that of the dequantised row.</summary>
-    private static void Quantize(Job* j, float* x, int k, int r)
-    {
-        if (Int8)
-        {
-            j->RowSum[r] = Int8Kernels.QuantizeRow(x, k, Int8Kernels.BlockSize, j->XQ + r * QLd, j->XD + r * DLd);
-        }
-        else if (Int16)
-        {
-            j->RowSum[r] = Int16Kernels.QuantizeRow(x, k, j->XS + r * QLd, j->XScale + r);
-        }
-    }
-
-    private static void QkvWork(nint ctx, int t)
-    {
-        var j = (Job*)ctx;
-        var segs = stackalloc Seg[3];
-        segs[0] = j->Sq;
-        segs[1] = j->Sk;
-        segs[2] = j->Sv;
-        Products(j, t, j->X, segs, 3);
-    }
-
-    /// <summary>Head norms and rotation, row-parallel (k rows also transposed); then attention over query-row tiles.</summary>
-    private static void AttnWork(nint ctx, int t)
-    {
-        var j = (Job*)ctx;
-        var s = j->S;
-        var (u0, u1) = Workers.Split(s * (Heads + 1), t, j->T);
-        for (var u = u0; u < u1; u++)
-        {
-            if (u < s * Heads)
-            {
-                NormRope(j, j->Q + u * HeadDim, j->QNorm, u / Heads);
-            }
-            else
-            {
-                var pos = u - s * Heads;
-                var k = j->K + pos * KvDim;
-                NormRope(j, k, j->KNorm, pos);
+                var position = u - tokens * Heads;
+                var key = _keys.AsSpan(position * KvDim, KvDim);
+                NormRope(key, keyNorm, cos, sin, position);
                 for (var d = 0; d < KvDim; d++)
                 {
-                    j->Kt[d * j->Ld + pos] = k[d];
+                    _keysTransposed[d * stride + position] = key[d];
                 }
             }
         }
 
-        SpinBarrier.Wait(j->Bar);
+        _barrier.Wait();
 
-        var rows = s * Heads;
-        var (t0, t1) = Workers.Split(Kernels.Tiles(rows), t, j->T);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + (t1 - t0) - 1) / Math.Max(1, t1 - t0);
-        var scores = j->Scores + t * AttnGroup * 6 * j->Ld;
-        Epilogue qk, pv;
-        qk.Scale = j->AttnScale;
-        pv.Scale = 1f;
-        // A group of tiles shares each 16-key block of K^T and each 16-column block of V while it is in L1.
-        for (var g0 = t0; g0 < t1; g0 += AttnGroup)
+        var rows = tokens * Heads;
+        var (firstTile, endTile) = Workers.Split(Kernels.Tiles(rows), worker, _threads);
+        var lookahead = new Lookahead();
+        lookahead.Init(_next, _nextCount, worker, _threads);
+        var step = (lookahead.Rows + (endTile - firstTile) - 1) / Math.Max(1, endTile - firstTile);
+        var scores = _scores.AsSpan(worker * AttentionGroup * 6 * stride);
+        var keysTransposed = MemoryMarshal.AsBytes(_keysTransposed.AsSpan());
+        var values = MemoryMarshal.AsBytes(_values.AsSpan());
+        var queryKey = new Epilogue { Scale = _model.AttentionScale };
+        var probabilityValue = new Epilogue { Scale = 1f };
+        // A group of tiles shares each 16-key block of k.T and each 16-column block of v while it is in L1.
+        for (var group = firstTile; group < endTile; group += AttentionGroup)
         {
-            var g1 = Math.Min(t1, g0 + AttnGroup);
-            var first = Kernels.TileAt(rows, g0).Start;
-            var (lastStart, lastRows) = Kernels.TileAt(rows, g1 - 1);
-            for (var blk = 0; blk < j->Pad; blk += 16)
+            var groupEnd = Math.Min(endTile, group + AttentionGroup);
+            var first = Kernels.TileAt(rows, group).Start;
+            var (lastStart, lastRows) = Kernels.TileAt(rows, groupEnd - 1);
+            for (var block = 0; block < _paddedTokens; block += 16)
             {
-                for (var tile = g0; tile < g1; tile++)
+                for (var tile = group; tile < groupEnd; tile++)
                 {
-                    var (r0, n) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(j->Q + r0 * HeadDim, HeadDim, (byte*)(j->Kt + blk), j->Ld * 4L, HeadDim,
-                        scores + (r0 - first) * j->Ld + blk, j->Ld, &qk, n);
+                    var (start, count) = Kernels.TileAt(rows, tile);
+                    Kernels.Block<FloatPanel, No, Plain>(_queries.AsSpan(start * HeadDim), HeadDim, keysTransposed[(block * 4)..], stride * 4, HeadDim,
+                        scores[((start - first) * stride + block)..], stride, queryKey, count);
                 }
             }
 
             for (var r = first; r < lastStart + lastRows; r++)
             {
-                if (Tp.Best)
+                Softmax(scores.Slice((r - first) * stride, tokens));
+            }
+
+            for (var block = 0; block < HeadDim; block += 16)
+            {
+                for (var tile = group; tile < groupEnd; tile++)
                 {
-                    Tp.Softmax(scores + (r - first) * j->Ld, s);
+                    var (start, count) = Kernels.TileAt(rows, tile);
+                    Kernels.Block<FloatPanel, No, Plain>(scores[((start - first) * stride)..], stride, values[(block * 4)..], ValueStride * 4, tokens,
+                        _attention.AsSpan(start * HeadDim + block), HeadDim, probabilityValue, count);
+                }
+            }
+
+            lookahead.Step(step * (groupEnd - group));
+        }
+
+        lookahead.Step(int.MaxValue);
+
+        // Row sums of a, for the zero-point term of Wo.
+        _barrier.Wait();
+        var (rowFrom, rowTo) = Workers.Split(tokens, worker, _threads);
+        for (var r = rowFrom; r < rowTo; r++)
+        {
+            _rowSums[r] = RowSum(_attention.AsSpan(r * QDim, QDim));
+        }
+    }
+
+    /// <summary>x = x + rms_norm(a @ Wo); h = rms_norm(x) for the feed-forward.</summary>
+    private void ProjectAttention(int worker)
+    {
+        Products(worker, _attention, new ReadOnlySpan<Projection>(in _attentionOutput));
+        _barrier.Wait();
+        ResidualRows(worker, _layer.PostAttentionNorm, _layer.PreFeedForwardNorm);
+    }
+
+    /// <summary>
+    ///     gelu_tanh(h @ Wgate) * (h @ Wup). Gate and up share each column block: the gate block goes to a per-worker
+    ///     buffer, then each up tile is multiplied by gelu_tanh(gate) while in L1.
+    /// </summary>
+    private void GateUp(int worker)
+    {
+        var tokens = _tokens;
+        var gateWeight = _gateProjection.Weight;
+        var upWeight = _upProjection.Weight;
+        var gate = _gate.AsSpan(worker * tokens * 16, tokens * 16);
+        var tiles = Kernels.Tiles(tokens);
+        var lookahead = new Lookahead();
+        lookahead.Init(_next, _nextCount, worker, _threads);
+        var (from, to) = Workers.Split(_gateProjection.Blocks, worker, _threads);
+        var step = (lookahead.Rows + 2 * tiles * (to - from) - 1) / Math.Max(1, 2 * tiles * (to - from));
+        var gateEpilogue = new Epilogue { Scale = gateWeight.Scale, ZeroPointScale = _gateProjection.ZeroPointScale };
+        var upEpilogue = new Epilogue { Scale = upWeight.Scale, ZeroPointScale = _upProjection.ZeroPointScale };
+        var gateData = MemoryMarshal.AsBytes(gateWeight.Data);
+        var upData = MemoryMarshal.AsBytes(upWeight.Data);
+        for (var block = from; block < to; block++)
+        {
+            for (var tile = 0; tile < tiles; tile++)
+            {
+                var (start, rows) = Kernels.TileAt(tokens, tile);
+                gateEpilogue.RowSums = _rowSums.AsSpan(start);
+                var left = _normed.AsSpan(start * Hidden);
+                if (tile == 0)
+                {
+                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, gateData[(block * 16)..], Ffn, Hidden, gate[(start * 16)..], 16, gateEpilogue, rows);
                 }
                 else
                 {
-                    Softmax(scores + (r - first) * j->Ld, s);
+                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, gateData[(block * 16)..], Ffn, Hidden, gate[(start * 16)..], 16, gateEpilogue, rows);
                 }
+
+                lookahead.Step(step);
             }
 
-            for (var blk = 0; blk < HeadDim; blk += 16)
+            for (var tile = 0; tile < tiles; tile++)
             {
-                for (var tile = g0; tile < g1; tile++)
+                var (start, rows) = Kernels.TileAt(tokens, tile);
+                upEpilogue.RowSums = _rowSums.AsSpan(start);
+                var left = _normed.AsSpan(start * Hidden);
+                var up = _up.AsSpan(start * Ffn + block * 16);
+                if (tile == 0)
                 {
-                    var (r0, n) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(scores + (r0 - first) * j->Ld, j->Ld, (byte*)(j->V + blk), VLd * 4L, s,
-                        j->Attn + r0 * HeadDim + blk, HeadDim, &pv, n);
+                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, upData[(block * 16)..], Ffn, Hidden, up, Ffn, upEpilogue, rows);
                 }
-            }
-
-            la.Step(step * (g1 - g0));
-        }
-
-        la.Step(int.MaxValue);
-
-        // Row sums of the attention output, for the zero-point term of o_proj.
-        SpinBarrier.Wait(j->Bar);
-        var (a0, a1) = Workers.Split(s, t, j->T);
-        for (var r = a0; r < a1; r++)
-        {
-            j->RowSum[r] = Tp.Best ? Tp.Sum(j->Attn + r * QDim, QDim) : Kernels.Sum(j->Attn + r * QDim, QDim);
-            Quantize(j, j->Attn + r * QDim, QDim, r);
-        }
-    }
-
-    /// <summary>o_proj, then per row: h += norm(o) and x = norm(h) for the feed-forward.</summary>
-    private static void OWork(nint ctx, int t)
-    {
-        var j = (Job*)ctx;
-        var seg = j->So;
-        Products(j, t, j->Attn, &seg, 1);
-        SpinBarrier.Wait(j->Bar);
-        ResidualRows(j, t, j->PostAttn, j->PreFf);
-    }
-
-    /// <summary>gate and up share each column block: the gate block goes to a per-worker buffer, then each up tile is multiplied by Gelu(gate) while in L1.</summary>
-    private static void GateUpWork(nint ctx, int t)
-    {
-        var j = (Job*)ctx;
-        var g = j->Sg;
-        var u = j->Su;
-        var gate = j->GateTiles + t * j->S * 16; // this worker's gate block for every row, then up reads it
-        if (Int8 && (Int8Mask & j->Region) != 0)
-        {
-            GateUp8(j, t, gate);
-            goto quantized;
-        }
-
-        if (Int16)
-        {
-            GateUp16(j, t, gate);
-            goto quantized;
-        }
-
-        var tiles = Kernels.Tiles(j->S);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var (s0, s1) = Workers.Split(g.N / 16, t, j->T);
-        var step = (la.Rows + 2 * tiles * (s1 - s0) - 1) / Math.Max(1, 2 * tiles * (s1 - s0));
-        Epilogue eg, eu;
-        eg.Scale = g.Scale;
-        eg.ZpScale = g.ZpScale;
-        eu.Scale = u.Scale;
-        eu.ZpScale = u.ZpScale;
-        Claimer cl = default;
-        cl.Init(j, t, g.N / 16);
-        while (cl.Next(out var b0, out var b1))
-        {
-            for (var blk = b0; blk < b1; blk++)
-            {
-                for (var tile = 0; tile < tiles; tile++)
+                else
                 {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    eg.RowSum = j->RowSum + m0;
-                    var a = j->X + m0 * g.K;
-                    if (tile == 0)
-                    {
-                        Kernels.Block<Int8Panel, Yes, Affine>(a, g.K, (byte*)(g.W + blk * 16), g.N, g.K, gate + m0 * 16, 16, &eg, rows);
-                    }
-                    else
-                    {
-                        Kernels.Block<Int8Panel, No, Affine>(a, g.K, (byte*)(g.W + blk * 16), g.N, g.K, gate + m0 * 16, 16, &eg, rows);
-                    }
-
-                    la.Step(step);
+                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, upData[(block * 16)..], Ffn, Hidden, up, Ffn, upEpilogue, rows);
                 }
 
-                for (var tile = 0; tile < tiles; tile++)
-                {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    eu.RowSum = j->RowSum + m0;
-                    var a = j->X + m0 * u.K;
-                    var c = u.C + m0 * u.Ldc + blk * 16;
-                    if (tile == 0)
-                    {
-                        Kernels.Block<Int8Panel, Yes, Affine>(a, u.K, (byte*)(u.W + blk * 16), u.N, u.K, c, u.Ldc, &eu, rows);
-                    }
-                    else
-                    {
-                        Kernels.Block<Int8Panel, No, Affine>(a, u.K, (byte*)(u.W + blk * 16), u.N, u.K, c, u.Ldc, &eu, rows);
-                    }
-
-                    GeluMul(j, t, gate + m0 * 16, c, u.Ldc, rows);
-                    la.Step(step);
-                }
+                GeluMul(worker, gate[(start * 16)..], up, rows);
+                lookahead.Step(step);
             }
         }
 
-        la.Step(int.MaxValue);
+        lookahead.Step(int.MaxValue);
 
-        quantized:
-        SpinBarrier.Wait(j->Bar);
-        // The product is the next A matrix; its row sums serve the zero-point term of down_proj.
-        var (r0, r1) = Workers.Split(j->S, t, j->T);
-        for (var r = r0; r < r1; r++)
+        // The product is the left matrix of Wdown; its row sums serve the zero-point term.
+        _barrier.Wait();
+        var (rowFrom, rowTo) = Workers.Split(tokens, worker, _threads);
+        for (var r = rowFrom; r < rowTo; r++)
         {
-            j->RowSum[r] = Tp.Best ? Tp.Sum(j->Act + r * Ffn, Ffn) : Kernels.Sum(j->Act + r * Ffn, Ffn);
-            Quantize(j, j->Act + r * Ffn, Ffn, r);
+            _rowSums[r] = RowSum(_up.AsSpan(r * Ffn, Ffn));
         }
     }
 
-    /// <summary>down_proj, then per row: h += norm(down), and x = the next layer's input norm of h (or the final norm).</summary>
-    private static void DownWork(nint ctx, int t)
+    /// <summary>f = (gelu_tanh(h @ Wgate) * (h @ Wup)) @ Wdown; x = x + rms_norm(f); then the next layer's h = rms_norm(x), or the final norm.</summary>
+    private void ProjectDown(int worker)
     {
-        var j = (Job*)ctx;
-        var seg = j->Sd;
-        Products(j, t, j->Act, &seg, 1);
-        SpinBarrier.Wait(j->Bar);
-        ResidualRows(j, t, j->PostFf, j->NextNorm);
+        Products(worker, _up, new ReadOnlySpan<Projection>(in _downProjection));
+        _barrier.Wait();
+        ResidualRows(worker, _layer.PostFeedForwardNorm, _nextNorm);
     }
 
-    /// <summary>Mean over tokens, then dense_1 and dense_2 on the single pooled row.</summary>
-    private static void TailWork(nint ctx, int t)
+    /// <summary>p = mean(x over tokens); e = (p @ G) @ F, each product on the single pooled row.</summary>
+    private void PoolAndProject(int worker)
     {
-        var j = (Job*)ctx;
-        var (c0, c1) = Workers.Split(Hidden / 8, t, j->T);
-        var inv = Vector256.Create(j->InvCount);
-        for (var c = c0 * 8; c < c1 * 8; c += 8)
+        var (from, to) = Workers.Split(Hidden / 8, worker, _threads);
+        var pooled = _pooled.AsSpan(from * 8, (to - from) * 8);
+        var normed = _normed.AsSpan(0, _tokens * Hidden);
+        var scale = Vector256.Create(_poolScale);
+        ref var pooledStart = ref MemoryMarshal.GetReference(pooled);
+        for (var c = 0; c < pooled.Length; c += 8)
         {
+            var column = normed[(from * 8 + c)..];
+            ref var columnStart = ref MemoryMarshal.GetReference(column);
             var acc = Vector256<float>.Zero;
-            for (var r = 0; r < j->S; r++)
+            for (var r = 0; r < _tokens; r++)
             {
-                acc += Avx.LoadVector256(j->X + r * Hidden + c);
+                acc += Vector256.LoadUnsafe(ref columnStart, (nuint)(r * Hidden));
             }
 
-            Avx.Store(j->Pool + c, acc * inv);
+            Vector256.StoreUnsafe(acc * scale, ref pooledStart, (nuint)c);
         }
 
-        SpinBarrier.Wait(j->Bar);
-        var sum = Kernels.Sum(j->Pool, Hidden);
-        var d1 = j->D1;
-        Single(j, t, j->Pool, sum, &d1);
-        SpinBarrier.Wait(j->Bar);
-        sum = Kernels.Sum(d1.C, DenseDim);
-        var d2 = j->D2;
-        Single(j, t, d1.C, sum, &d2);
+        _barrier.Wait();
+        Single(worker, _pooled, Kernels.Sum(_pooled), _dense1);
+        _barrier.Wait();
+        Single(worker, _expanded, Kernels.Sum(_expanded), _dense2);
     }
 
     // ---- shared pieces -------------------------------------------------------------------------------------
 
-    /// <summary>A [S, K] times each segment's matrix, column blocks of all segments split over the workers.</summary>
-    private static void Products(Job* j, int t, float* a, Seg* segs, int count)
+    /// <summary>left [tokens, depth] times each projection's matrix, the column blocks of all projections split over the workers.</summary>
+    private void Products(int worker, float[] left, ReadOnlySpan<Projection> projections)
     {
-        if (Int8 && (Int8Mask & j->Region) != 0)
-        {
-            Products8(j, t, segs, count);
-            return;
-        }
-
-        if (Int16)
-        {
-            Products16(j, t, segs, count);
-            return;
-        }
-
-        var tiles = Kernels.Tiles(j->S);
+        var tokens = _tokens;
+        var tiles = Kernels.Tiles(tokens);
         var total = 0;
-        for (var i = 0; i < count; i++)
+        foreach (var p in projections)
         {
-            total += segs[i].N / 16;
+            total += p.Blocks;
         }
 
-        var (s0, s1) = Workers.Split(total, t, j->T);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + (s1 - s0) * tiles - 1) / Math.Max(1, (s1 - s0) * tiles);
-        Epilogue e;
-        Claimer cl = default;
-        cl.Init(j, t, total);
-        while (cl.Next(out var g0, out var g1))
+        var (from, to) = Workers.Split(total, worker, _threads);
+        var lookahead = new Lookahead();
+        lookahead.Init(_next, _nextCount, worker, _threads);
+        var step = (lookahead.Rows + (to - from) * tiles - 1) / Math.Max(1, (to - from) * tiles);
+        var epilogue = new Epilogue();
+        for (var global = from; global < to; global++)
         {
-            for (var g = g0; g < g1; g++)
+            var block = global;
+            var index = 0;
+            while (block >= projections[index].Blocks)
             {
-                var seg = Claimer.Locate(segs, count, g, out var blk);
-                e.Scale = seg->Scale;
-                e.ZpScale = seg->ZpScale;
-                for (var tile = 0; tile < tiles; tile++)
-                {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    e.RowSum = j->RowSum + m0;
-                    var c = seg->C + m0 * seg->Ldc + blk * 16;
-                    if (tile == 0)
-                    {
-                        Kernels.Block<Int8Panel, Yes, Affine>(a + m0 * seg->K, seg->K, (byte*)(seg->W + blk * 16), seg->N, seg->K, c, seg->Ldc, &e, rows);
-                    }
-                    else
-                    {
-                        Kernels.Block<Int8Panel, No, Affine>(a + m0 * seg->K, seg->K, (byte*)(seg->W + blk * 16), seg->N, seg->K, c, seg->Ldc, &e, rows);
-                    }
-
-                    la.Step(step);
-                }
+                block -= projections[index].Blocks;
+                index++;
             }
-        }
 
-        la.Step(int.MaxValue);
-    }
-
-    /// <summary>int8 products: each 16-column block is packed into k-quads once, then every 4-row tile of XQ runs against it.</summary>
-    private static void Products8(Job* j, int t, Seg* segs, int count)
-    {
-        var tiles = Int8Kernels.Tiles(j->S);
-        var calls = 0;
-        for (var i = 0; i < count; i++)
-        {
-            var (from, to) = Lookahead.Share(segs, count, i, t, j->T);
-            calls += Math.Max(0, to - from);
-        }
-
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + calls - 1) / Math.Max(1, calls);
-        var pack = j->Pack + t * PackBytes;
-        var acc = j->Acc + t * 64;
-        Epilogue e;
-        for (var i = 0; i < count; i++)
-        {
-            var seg = segs + i;
-            var (from, to) = Lookahead.Share(segs, count, i, t, j->T);
-            e.Scale = seg->Scale;
-            e.ZpScale = seg->ZpScale;
-            for (var blk = from; blk < to; blk++)
-            {
-                Int8Kernels.PackQuads(seg->W + blk * 16, seg->N, seg->K, pack);
-                for (var tile = 0; tile < tiles; tile++)
-                {
-                    var (m0, rows) = Int8Kernels.TileAt(j->S, tile);
-                    Tile8(j, pack, seg->K, m0, rows, acc);
-                    e.RowSum = j->RowSum + m0;
-                    Int8Kernels.AffineTile(acc, seg->C + m0 * seg->Ldc + blk * 16, seg->Ldc, rows, &e);
-                }
-
-                la.Step(step);
-            }
-        }
-
-        la.Step(int.MaxValue);
-    }
-
-    private static void GateUp8(Job* j, int t, float* gate)
-    {
-        var g = j->Sg;
-        var u = j->Su;
-        var (b0, b1) = Workers.Split(g.N / 16, t, j->T);
-        var tiles = Int8Kernels.Tiles(j->S);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + 2 * (b1 - b0) - 1) / Math.Max(1, 2 * (b1 - b0));
-        var pack = j->Pack + t * PackBytes;
-        var acc = j->Acc + t * 64;
-        Epilogue eg, eu;
-        eg.Scale = g.Scale;
-        eg.ZpScale = g.ZpScale;
-        eu.Scale = u.Scale;
-        eu.ZpScale = u.ZpScale;
-        for (var blk = b0; blk < b1; blk++)
-        {
-            Int8Kernels.PackQuads(g.W + blk * 16, g.N, g.K, pack);
+            var projection = projections[index];
+            var weight = projection.Weight;
+            var depth = weight.Rows;
+            var columns = weight.Columns;
+            var outputStride = projection.OutputStride;
+            var weights = MemoryMarshal.AsBytes(weight.Data)[(block * 16)..];
+            epilogue.Scale = weight.Scale;
+            epilogue.ZeroPointScale = projection.ZeroPointScale;
             for (var tile = 0; tile < tiles; tile++)
             {
-                var (m0, rows) = Int8Kernels.TileAt(j->S, tile);
-                Tile8(j, pack, g.K, m0, rows, acc);
-                eg.RowSum = j->RowSum + m0;
-                Int8Kernels.AffineTile(acc, gate + m0 * 16, 16, rows, &eg);
-            }
-
-            la.Step(step);
-            Int8Kernels.PackQuads(u.W + blk * 16, u.N, u.K, pack);
-            for (var tile = 0; tile < tiles; tile++)
-            {
-                var (m0, rows) = Int8Kernels.TileAt(j->S, tile);
-                Tile8(j, pack, u.K, m0, rows, acc);
-                eu.RowSum = j->RowSum + m0;
-                var c = u.C + m0 * u.Ldc + blk * 16;
-                Int8Kernels.AffineTile(acc, c, u.Ldc, rows, &eu);
-                GeluMul(j, t, gate + m0 * 16, c, u.Ldc, rows);
-            }
-
-            la.Step(step);
-        }
-
-        la.Step(int.MaxValue);
-    }
-
-    /// <summary>int16 x int8 products: each block packed as int16 pairs once, then every 6-row tile of XS runs against it.</summary>
-    private static void Products16(Job* j, int t, Seg* segs, int count)
-    {
-        var tiles = Kernels.Tiles(j->S);
-        var total = 0;
-        for (var i = 0; i < count; i++)
-        {
-            total += segs[i].N / 16;
-        }
-
-        var (s0, s1) = Workers.Split(total, t, j->T);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + (s1 - s0) - 1) / Math.Max(1, s1 - s0);
-        var pack = j->Pack16 + t * Ffn * 16;
-        Epilogue e;
-        Claimer cl = default;
-        cl.Init(j, t, total);
-        while (cl.Next(out var g0, out var g1))
-        {
-            for (var g = g0; g < g1; g++)
-            {
-                var seg = Claimer.Locate(segs, count, g, out var blk);
-                e.Scale = seg->Scale;
-                e.ZpScale = seg->ZpScale;
-                Int16Kernels.Pack(seg->W + blk * 16, seg->N, seg->K, pack);
-                for (var tile = 0; tile < tiles; tile++)
+                var (start, rows) = Kernels.TileAt(tokens, tile);
+                epilogue.RowSums = _rowSums.AsSpan(start);
+                var output = projection.Output.AsSpan(start * outputStride + block * 16);
+                if (tile == 0)
                 {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    e.RowSum = j->RowSum + m0;
-                    Int16Kernels.Block(j->XS + m0 * QLd, QLd, pack, seg->K, seg->C + m0 * seg->Ldc + blk * 16, seg->Ldc, &e, j->XScale + m0, rows);
+                    Kernels.Block<Int8Panel, Yes, Affine>(left.AsSpan(start * depth), depth, weights, columns, depth, output, outputStride, epilogue, rows);
+                }
+                else
+                {
+                    Kernels.Block<Int8Panel, No, Affine>(left.AsSpan(start * depth), depth, weights, columns, depth, output, outputStride, epilogue, rows);
                 }
 
-                la.Step(step);
+                lookahead.Step(step);
             }
         }
 
-        la.Step(int.MaxValue);
-    }
-
-    private static void GateUp16(Job* j, int t, float* gate)
-    {
-        var g = j->Sg;
-        var u = j->Su;
-        var tiles = Kernels.Tiles(j->S);
-        var (s0, s1) = Workers.Split(g.N / 16, t, j->T);
-        Lookahead la = default;
-        la.Init(&j->Next0, j->NextCount, t, j->T);
-        var step = (la.Rows + 2 * (s1 - s0) - 1) / Math.Max(1, 2 * (s1 - s0));
-        var pack = j->Pack16 + t * Ffn * 16;
-        Epilogue eg, eu;
-        eg.Scale = g.Scale;
-        eg.ZpScale = g.ZpScale;
-        eu.Scale = u.Scale;
-        eu.ZpScale = u.ZpScale;
-        Claimer cl = default;
-        cl.Init(j, t, g.N / 16);
-        while (cl.Next(out var b0, out var b1))
-        {
-            for (var blk = b0; blk < b1; blk++)
-            {
-                Int16Kernels.Pack(g.W + blk * 16, g.N, g.K, pack);
-                for (var tile = 0; tile < tiles; tile++)
-                {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    eg.RowSum = j->RowSum + m0;
-                    Int16Kernels.Block(j->XS + m0 * QLd, QLd, pack, g.K, gate + m0 * 16, 16, &eg, j->XScale + m0, rows);
-                }
-
-                la.Step(step);
-                Int16Kernels.Pack(u.W + blk * 16, u.N, u.K, pack);
-                for (var tile = 0; tile < tiles; tile++)
-                {
-                    var (m0, rows) = Kernels.TileAt(j->S, tile);
-                    eu.RowSum = j->RowSum + m0;
-                    var c = u.C + m0 * u.Ldc + blk * 16;
-                    Int16Kernels.Block(j->XS + m0 * QLd, QLd, pack, u.K, c, u.Ldc, &eu, j->XScale + m0, rows);
-                    GeluMul(j, t, gate + m0 * 16, c, u.Ldc, rows);
-                }
-
-                la.Step(step);
-            }
-        }
-
-        la.Step(int.MaxValue);
-    }
-
-    private static void Tile8(Job* j, sbyte* pack, int k, int m0, int rows, float* acc)
-    {
-        NativeMemory.Clear(acc, (nuint)(rows * 64));
-        Int8Kernels.Block(j->XQ + m0 * QLd, QLd, j->XD + m0 * DLd, DLd, pack, k, Int8Kernels.BlockSize, acc, rows);
+        lookahead.Step(int.MaxValue);
     }
 
     /// <summary>One row times a matrix (the dense head), column blocks split over the workers.</summary>
-    private static void Single(Job* j, int t, float* a, float sum, Seg* seg)
+    private void Single(int worker, float[] left, float sum, in Projection projection)
     {
-        var (b0, b1) = Workers.Split(seg->N / 16, t, j->T);
-        Epilogue e;
-        e.Scale = seg->Scale;
-        e.ZpScale = seg->ZpScale;
-        e.RowSum = &sum;
-        for (var blk = b0; blk < b1; blk++)
+        var weight = projection.Weight;
+        var (from, to) = Workers.Split(projection.Blocks, worker, _threads);
+        var epilogue = new Epilogue { Scale = weight.Scale, ZeroPointScale = projection.ZeroPointScale, RowSums = new ReadOnlySpan<float>(in sum) };
+        var weights = MemoryMarshal.AsBytes(weight.Data);
+        for (var block = from; block < to; block++)
         {
-            Kernels.Block<Int8Panel, Yes, Affine>(a, seg->K, (byte*)(seg->W + blk * 16), seg->N, seg->K, seg->C + blk * 16, seg->N, &e, 1);
+            Kernels.Block<Int8Panel, Yes, Affine>(left, weight.Rows, weights[(block * 16)..], weight.Columns, weight.Rows,
+                projection.Output.AsSpan(block * 16), weight.Columns, epilogue, 1);
         }
     }
 
-    /// <summary>For this worker's rows: h += norm(D) * wPost; X = norm(h) * wNext; RowSum = sum of the X row.</summary>
-    private static void ResidualRows(Job* j, int t, float* wPost, float* wNext)
+    /// <summary>For this worker's rows: x += rms_norm(blockOutput) * post; h = rms_norm(x) * next; rowSums = sum of the h row.</summary>
+    private void ResidualRows(int worker, NormWeight post, NormWeight next)
     {
-        var (r0, r1) = Workers.Split(j->S, t, j->T);
-        for (var r = r0; r < r1; r++)
+        var postWeight = post.Values;
+        var nextWeight = next.Values;
+        var epsilon = _model.Epsilon;
+        var (from, to) = Workers.Split(_tokens, worker, _threads);
+        for (var r = from; r < to; r++)
         {
-            var h = j->H + r * Hidden;
-            var d = j->D + r * Hidden;
-            if (Tp.On)
-            {
-                Tp.Residual(h, d, wPost, j->Tmp + t * Ffn, Hidden, j->Eps);
-                j->RowSum[r] = Tp.Norm(h, j->X + r * Hidden, wNext, Hidden, j->Eps);
-            }
-            else
-            {
-                Residual(h, d, wPost, Hidden, j->Eps);
-                j->RowSum[r] = Norm(h, j->X + r * Hidden, wNext, Hidden, j->Eps);
-            }
-
-            Quantize(j, j->X + r * Hidden, Hidden, r);
+            var hidden = _hidden.AsSpan(r * Hidden, Hidden);
+            var output = _blockOutput.AsSpan(r * Hidden, Hidden);
+            Residual(hidden, output, postWeight, epsilon);
+            _rowSums[r] = Norm(hidden, _normed.AsSpan(r * Hidden, Hidden), nextWeight, epsilon);
         }
     }
 
-    private static void GeluMul(Job* j, int t, float* gate, float* c, int ldc, int rows)
+    private void GeluMul(int worker, ReadOnlySpan<float> gate, Span<float> up, int rows)
     {
-        if (Tp.Best)
+        TensorSteps.GeluMulTile(gate, up, Ffn, rows, _scratch.AsSpan(worker * Ffn, Ffn));
+    }
+
+    private static float RowSum(ReadOnlySpan<float> row) => TensorSteps.Sum(row);
+
+    private static void Softmax(Span<float> scores) => TensorSteps.Softmax(scores);
+
+    /// <summary>hidden += row * inverseRms(row) * weight.</summary>
+    internal static void Residual(Span<float> hidden, ReadOnlySpan<float> row, ReadOnlySpan<float> weight, float epsilon)
+    {
+        var length = hidden.Length;
+        row = row[..length];
+        weight = weight[..length];
+        ref var hiddenStart = ref MemoryMarshal.GetReference(hidden);
+        ref var rowStart = ref MemoryMarshal.GetReference(row);
+        ref var weightStart = ref MemoryMarshal.GetReference(weight);
+        var inverse = Vector256.Create(InverseRms(row, epsilon));
+        for (var c = 0; c < length; c += 8)
         {
-            Tp.GeluMulTile(gate, c, ldc, rows, j->Tmp + t * Ffn);
-        }
-        else
-        {
-            Kernels.GeluMulTile(gate, c, ldc, rows);
+            var value = Fma.MultiplyAdd(Vector256.LoadUnsafe(ref rowStart, (nuint)c) * inverse, Vector256.LoadUnsafe(ref weightStart, (nuint)c), Vector256.LoadUnsafe(ref hiddenStart, (nuint)c));
+            Vector256.StoreUnsafe(value, ref hiddenStart, (nuint)c);
         }
     }
 
-    /// <summary>h += d * invRms(d) * w.</summary>
-    internal static void Residual(float* h, float* d, float* w, int dim, float eps)
+    /// <summary>1 / sqrt(mean(row^2) + epsilon); row.Length is a multiple of 16.</summary>
+    internal static float InverseRms(ReadOnlySpan<float> row, float epsilon)
     {
-        var inv = Vector256.Create(InvRms(d, dim, eps));
-        for (var c = 0; c < dim; c += 8)
+        ref var start = ref MemoryMarshal.GetReference(row);
+        var acc0 = Vector256<float>.Zero;
+        var acc1 = Vector256<float>.Zero;
+        for (var c = 0; c + 16 <= row.Length; c += 16)
         {
-            Avx.Store(h + c, Fma.MultiplyAdd(Avx.LoadVector256(d + c) * inv, Avx.LoadVector256(w + c), Avx.LoadVector256(h + c)));
-        }
-    }
-
-    internal static float InvRms(float* x, int dim, float eps)
-    {
-        var a0 = Vector256<float>.Zero;
-        var a1 = Vector256<float>.Zero;
-        for (var c = 0; c < dim; c += 16)
-        {
-            var v0 = Avx.LoadVector256(x + c);
-            var v1 = Avx.LoadVector256(x + c + 8);
-            a0 = Fma.MultiplyAdd(v0, v0, a0);
-            a1 = Fma.MultiplyAdd(v1, v1, a1);
+            var value0 = Vector256.LoadUnsafe(ref start, (nuint)c);
+            var value1 = Vector256.LoadUnsafe(ref start, (nuint)(c + 8));
+            acc0 = Fma.MultiplyAdd(value0, value0, acc0);
+            acc1 = Fma.MultiplyAdd(value1, value1, acc1);
         }
 
-        return 1f / MathF.Sqrt(Vector256.Sum(a0 + a1) / dim + eps);
+        return 1f / MathF.Sqrt(Vector256.Sum(acc0 + acc1) / row.Length + epsilon);
     }
 
-    /// <summary>y = x * invRms(x) * w; returns the sum of y.</summary>
-    internal static float Norm(float* x, float* y, float* w, int dim, float eps)
+    /// <summary>normed = row * inverseRms(row) * weight; returns the sum of normed.</summary>
+    internal static float Norm(ReadOnlySpan<float> row, Span<float> normed, ReadOnlySpan<float> weight, float epsilon)
     {
-        var inv = Vector256.Create(InvRms(x, dim, eps));
+        var length = row.Length;
+        normed = normed[..length];
+        weight = weight[..length];
+        ref var rowStart = ref MemoryMarshal.GetReference(row);
+        ref var normedStart = ref MemoryMarshal.GetReference(normed);
+        ref var weightStart = ref MemoryMarshal.GetReference(weight);
+        var inverse = Vector256.Create(InverseRms(row, epsilon));
         var sum = Vector256<float>.Zero;
-        for (var c = 0; c < dim; c += 8)
+        for (var c = 0; c < length; c += 8)
         {
-            var v = Avx.LoadVector256(x + c) * inv * Avx.LoadVector256(w + c);
-            Avx.Store(y + c, v);
-            sum += v;
+            var value = Vector256.LoadUnsafe(ref rowStart, (nuint)c) * inverse * Vector256.LoadUnsafe(ref weightStart, (nuint)c);
+            Vector256.StoreUnsafe(value, ref normedStart, (nuint)c);
+            sum += value;
         }
 
         return Vector256.Sum(sum);
     }
 
-    private static void NormRope(Job* j, float* x, float* w, int pos)
+    /// <summary>One head: rms_norm with weight, then rope at position.</summary>
+    private void NormRope(Span<float> head, ReadOnlySpan<float> weight, QTable cos, QTable sin, int position)
     {
-        var inv = Vector256.Create(InvRms(x, HeadDim, j->Eps));
-        var cosRow = j->Cos + pos * HalfDim;
-        var sinRow = j->Sin + pos * HalfDim;
-        var cz = Vector256.Create(j->CosZp);
-        var cs = Vector256.Create(j->CosScale);
-        var sz = Vector256.Create(j->SinZp);
-        var ss = Vector256.Create(j->SinScale);
+        head = head[..HeadDim];
+        weight = weight[..HeadDim];
+        var cosRow = cos.Data.Slice(position * HalfDim, HalfDim);
+        var sinRow = sin.Data.Slice(position * HalfDim, HalfDim);
+        var inverse = Vector256.Create(InverseRms(head, _model.Epsilon));
+        ref var headStart = ref MemoryMarshal.GetReference(head);
+        ref var weightStart = ref MemoryMarshal.GetReference(weight);
+        ref var cosStart = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(cosRow));
+        ref var sinStart = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(sinRow));
+        var cosZeroPoint = Vector256.Create((float)cos.ZeroPoint);
+        var cosScale = Vector256.Create(cos.Scale);
+        var sinZeroPoint = Vector256.Create((float)sin.ZeroPoint);
+        var sinScale = Vector256.Create(sin.Scale);
         for (var i = 0; i < HalfDim; i += 8)
         {
-            var a = Avx.LoadVector256(x + i) * inv * Avx.LoadVector256(w + i);
-            var b = Avx.LoadVector256(x + i + HalfDim) * inv * Avx.LoadVector256(w + i + HalfDim);
-            var cos = (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(cosRow + i)) - cz) * cs;
-            var sin = (Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(sinRow + i)) - sz) * ss;
-            Avx.Store(x + i, a * cos - b * sin);
-            Avx.Store(x + i + HalfDim, b * cos + a * sin);
-        }
-    }
-
-    internal static void Softmax(float* x, int n)
-    {
-        var max = float.NegativeInfinity;
-        for (var i = 0; i < n; i++)
-        {
-            max = MathF.Max(max, x[i]);
-        }
-
-        var vmax = Vector256.Create(max);
-        var acc = Vector256<float>.Zero;
-        var j = 0;
-        for (; j + 8 <= n; j += 8)
-        {
-            var e = Vector256.Exp(Avx.LoadVector256(x + j) - vmax);
-            Avx.Store(x + j, e);
-            acc += e;
-        }
-
-        var sum = Vector256.Sum(acc);
-        for (; j < n; j++)
-        {
-            x[j] = MathF.Exp(x[j] - max);
-            sum += x[j];
-        }
-
-        var inv = Vector256.Create(1f / sum);
-        for (j = 0; j + 8 <= n; j += 8)
-        {
-            Avx.Store(x + j, Avx.LoadVector256(x + j) * inv);
-        }
-
-        for (; j < n; j++)
-        {
-            x[j] /= sum;
+            var first = Vector256.LoadUnsafe(ref headStart, (nuint)i) * inverse * Vector256.LoadUnsafe(ref weightStart, (nuint)i);
+            var second = Vector256.LoadUnsafe(ref headStart, (nuint)(i + HalfDim)) * inverse * Vector256.LoadUnsafe(ref weightStart, (nuint)(i + HalfDim));
+            var cosine = (Kernels.ToFloat(ref Unsafe.Add(ref cosStart, i)) - cosZeroPoint) * cosScale;
+            var sine = (Kernels.ToFloat(ref Unsafe.Add(ref sinStart, i)) - sinZeroPoint) * sinScale;
+            Vector256.StoreUnsafe(first * cosine - second * sine, ref headStart, (nuint)i);
+            Vector256.StoreUnsafe(second * cosine + first * sine, ref headStart, (nuint)(i + HalfDim));
         }
     }
 
@@ -1167,13 +728,6 @@ internal sealed unsafe class FusedEngine : IDisposable
         }
 
         _disposed = true;
-        _w.Dispose();
-        Free(_j);
-        NativeMemory.AlignedFree(_j->Pool);
-        NativeMemory.AlignedFree(_j->D1.C);
-        NativeMemory.AlignedFree(_j->D2.C);
-        NativeMemory.AlignedFree(_j->Bar);
-        NativeMemory.AlignedFree(_j->Counter);
-        NativeMemory.AlignedFree(_j);
+        _workers.Dispose();
     }
 }

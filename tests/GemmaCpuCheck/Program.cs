@@ -55,29 +55,25 @@ static void Check()
         Console.WriteLine("  " + c);
     }
 
-    // The value range of every weight matrix: the int8 x int8 path needs to know whether -128 occurs.
-    unsafe
+    // The value range of every weight matrix.
+    var all = m.Layers.SelectMany(l => new[] { l.Query, l.Key, l.Value, l.Output, l.Gate, l.Up, l.Down }).Append(m.Dense1).Append(m.Dense2);
+    int lo = 127, hi = -128;
+    long minus128 = 0, total = 0;
+    foreach (var w in all)
     {
-        var all = m.Layers.SelectMany(l => new[] { l.Q, l.K, l.V, l.O, l.Gate, l.Up, l.Down }).Append(m.Dense1).Append(m.Dense2);
-        int lo = 127, hi = -128;
-        long minus128 = 0, total = 0;
-        foreach (var w in all)
+        foreach (int v in w.Data)
         {
-            long n = (long)w.K * w.N;
-            for (long i = 0; i < n; i++)
-            {
-                int v = w.Data[i];
-                lo = Math.Min(lo, v);
-                hi = Math.Max(hi, v);
-                minus128 += v == -128 ? 1 : 0;
-            }
-
-            total += n;
+            lo = Math.Min(lo, v);
+            hi = Math.Max(hi, v);
+            minus128 += v == -128 ? 1 : 0;
         }
 
-        Console.WriteLine($"  matmul weights: {total:N0} values in [{lo}, {hi}], {minus128:N0} equal -128");
-        Console.WriteLine($"  norm sample: input_layernorm[0][0..4] = {m.Layers[0].InputNorm[0]:F4} {m.Layers[0].InputNorm[1]:F4} {m.Layers[0].InputNorm[2]:F4} {m.Layers[0].InputNorm[3]:F4}");
+        total += w.Data.Length;
     }
+
+    Console.WriteLine($"  matmul weights: {total:N0} values in [{lo}, {hi}], {minus128:N0} equal -128");
+    var norm = m.Layers[0].InputNorm.Values;
+    Console.WriteLine($"  norm sample: input_layernorm[0][0..4] = {norm[0]:F4} {norm[1]:F4} {norm[2]:F4} {norm[3]:F4}");
 }
 
 static List<(string Name, int[] Ids)> Cases()
@@ -106,8 +102,7 @@ static void VerifyReference(int count)
 static int Verify(int threads)
 {
     using var e = GemmaCpuEngine.Open(Inputs.OnnxPath, threads);
-    var path = FusedEngine.Int8 ? "int8" : FusedEngine.Int16 ? "int16" : "float";
-    Console.WriteLine($"{GemmaCpuEngine.Version}: {path} path, {threads} threads, GEMMA_PIN {Workers.PinMode}; ORT query session (shipped options)");
+    Console.WriteLine($"{GemmaCpuEngine.Version}: {threads} threads, GEMMA_PIN {Workers.PinMode}; ORT query session (shipped options)");
     using var shipped = new Oracle(Inputs.OnnxPath, 8, folded: false);
     double worst = 0, maxAbs = 0;
     foreach (var (name, ids) in Cases())
@@ -118,7 +113,7 @@ static int Verify(int threads)
         Console.WriteLine($"  {name,-8} tokens {ids.Length,3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
     }
 
-    var pass = path != "float" || worst <= 1e-9;
-    Console.WriteLine($"worst 1-cos {worst:E2}, max abs diff {maxAbs:E2}{(path == "float" ? pass ? ": PASS (<= 1e-9)" : ": FAIL (> 1e-9)" : "")}");
+    var pass = worst <= 1e-9;
+    Console.WriteLine($"worst 1-cos {worst:E2}, max abs diff {maxAbs:E2}{(pass ? ": PASS (<= 1e-9)" : ": FAIL (> 1e-9)")}");
     return pass ? 0 : 1;
 }

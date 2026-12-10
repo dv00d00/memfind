@@ -5,9 +5,10 @@ namespace GemmaCpu;
 /// <summary>
 ///     A fork-join pool for one caller. Workers spin on a generation counter so a parallel region starts in well
 ///     under a microsecond; after SpinMilliseconds without work each one blocks on its own semaphore.
-///     The work is a function pointer and a context pointer, so a region allocates nothing.
+///     The work is a delegate the caller creates once, so a region allocates nothing.
+///     ThreadPool work items in its place measured +31% to +65% p50 on a full pass (4 and 8 threads), above the noise.
 /// </summary>
-internal sealed unsafe class Workers : IDisposable
+internal sealed class Workers : IDisposable
 {
     public const double SpinMilliseconds = 2;
     private readonly int _count;
@@ -16,8 +17,7 @@ internal sealed unsafe class Workers : IDisposable
     private readonly int[] _asleep;
     private int _generation;
     private int _pending;
-    private delegate*<nint, int, void> _fn;
-    private nint _ctx;
+    private Action<int>? _work;
     private volatile bool _stop;
     private readonly int _cpu0;
     private bool _disposed;
@@ -76,17 +76,16 @@ internal sealed unsafe class Workers : IDisposable
         }
     }
 
-    /// <summary>Runs fn(ctx, i) for i in [0, Count) and returns when all are done. The caller runs i = 0.</summary>
-    public void Run(delegate*<nint, int, void> fn, nint ctx)
+    /// <summary>Runs work(i) for i in [0, Count) and returns when all are done. The caller runs i = 0.</summary>
+    public void Run(Action<int> work)
     {
         if (_count == 1)
         {
-            fn(ctx, 0);
+            work(0);
             return;
         }
 
-        _fn = fn;
-        _ctx = ctx;
+        _work = work;
         Volatile.Write(ref _pending, _count - 1);
         Interlocked.Increment(ref _generation);
         for (var i = 1; i < _count; i++)
@@ -97,7 +96,7 @@ internal sealed unsafe class Workers : IDisposable
             }
         }
 
-        fn(ctx, 0);
+        work(0);
         while (Volatile.Read(ref _pending) != 0)
         {
             Thread.SpinWait(1);
@@ -135,7 +134,7 @@ internal sealed unsafe class Workers : IDisposable
             }
 
             seen = Volatile.Read(ref _generation);
-            _fn(_ctx, index);
+            _work!(index);
             Interlocked.Decrement(ref _pending);
         }
     }
@@ -164,12 +163,12 @@ internal sealed unsafe class Workers : IDisposable
         }
     }
 
-    /// <summary>The share [from, to) of n units that worker i of count takes.</summary>
-    public static (int From, int To) Split(int n, int i, int count)
+    /// <summary>The share [from, to) of units that worker of count takes.</summary>
+    public static (int From, int To) Split(int units, int worker, int count)
     {
-        var baseShare = n / count;
-        var extra = n % count;
-        var from = i * baseShare + Math.Min(i, extra);
-        return (from, from + baseShare + (i < extra ? 1 : 0));
+        var baseShare = units / count;
+        var extra = units % count;
+        var from = worker * baseShare + Math.Min(worker, extra);
+        return (from, from + baseShare + (worker < extra ? 1 : 0));
     }
 }

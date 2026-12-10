@@ -2,39 +2,116 @@ using System.IO.MemoryMappedFiles;
 
 namespace GemmaCpu;
 
-/// <summary>An int8 matrix [K, N] read in place from the weights file: value = (q - ZeroPoint) * Scale.</summary>
-internal unsafe struct QMatrix
+/// <summary>The weights file, mapped read-only; every weight is a slice of the view, never a copy.</summary>
+internal sealed unsafe class MappedWeights : IDisposable
 {
-    public sbyte* Data;
-    public int K;
-    public int N;
-    public float Scale;
-    public int ZeroPoint;
-    public string Name;
+    private readonly MemoryMappedFile _file;
+    private readonly MemoryMappedViewAccessor? _view;
+
+    // The view is reachable only through a pointer; this class is the one place that holds it.
+    private readonly byte* _base;
+    private bool _disposed;
+
+    public MappedWeights(string path)
+    {
+        Length = new FileInfo(path).Length;
+        _file = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+        try
+        {
+            _view = _file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            byte* mapped = null;
+            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref mapped);
+            _base = mapped + _view.PointerOffset;
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public long Length { get; }
+
+    /// <summary>length values of T at byte offset in the file.</summary>
+    public ReadOnlySpan<T> Slice<T>(long offset, int length)
+        where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (offset < 0 || length < 0 || offset > Length - (long)length * sizeof(T))
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset), $"[{offset}, +{length} x {sizeof(T)}) is outside the {Length}-byte file");
+        }
+
+        return new ReadOnlySpan<T>(_base + offset, length);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_base != null)
+        {
+            _view!.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+
+        _view?.Dispose();
+        _file.Dispose();
+    }
+}
+
+/// <summary>An int8 matrix [Rows, Columns] read in place from the weights file: value = (q - ZeroPoint) * Scale.</summary>
+internal readonly struct QMatrix
+{
+    public MappedWeights File { get; init; }
+    public long Offset { get; init; }
+    public int Rows { get; init; }
+    public int Columns { get; init; }
+    public float Scale { get; init; }
+    public int ZeroPoint { get; init; }
+    public string Name { get; init; }
+
+    public ReadOnlySpan<sbyte> Data => File.Slice<sbyte>(Offset, Rows * Columns);
 }
 
 /// <summary>An int8 RoPE table [2048, 128] with its scale and zero point.</summary>
-internal unsafe struct QTable
+internal readonly struct QTable
 {
-    public sbyte* Data;
-    public float Scale;
-    public int ZeroPoint;
+    public MappedWeights File { get; init; }
+    public long Offset { get; init; }
+    public float Scale { get; init; }
+    public int ZeroPoint { get; init; }
+
+    public ReadOnlySpan<sbyte> Data => File.Slice<sbyte>(Offset, GemmaModel.MaxPositions * GemmaModel.HalfDim);
 }
 
-internal sealed unsafe class Layer
+/// <summary>The float weight of one RMS norm.</summary>
+internal readonly struct NormWeight
 {
-    public QMatrix Q, K, V, O, Gate, Up, Down;
-    public float* InputNorm, QNorm, KNorm, PostAttentionNorm, PreFeedForwardNorm, PostFeedForwardNorm;
+    public MappedWeights File { get; init; }
+    public long Offset { get; init; }
+    public int Length { get; init; }
+
+    public ReadOnlySpan<float> Values => File.Slice<float>(Offset, Length);
+}
+
+internal sealed class Layer
+{
+    public QMatrix Query, Key, Value, Output, Gate, Up, Down;
+    public NormWeight InputNorm, QueryNorm, KeyNorm, PostAttentionNorm, PreFeedForwardNorm, PostFeedForwardNorm;
     public QTable Cos, Sin;
     public bool Global;
 }
 
 /// <summary>
-///     EmbeddingGemma-300m as the onnx-community int8 export describes it. Every weight is a pointer into the
+///     EmbeddingGemma-300m as the onnx-community int8 export describes it. Every weight is a slice of the
 ///     memory-mapped weights file; the graph is walked to find each one and to check the data flow the engine
 ///     hard-codes.
 /// </summary>
-internal sealed unsafe class GemmaModel : IDisposable
+internal sealed class GemmaModel : IDisposable
 {
     public const int Hidden = 768;
     public const int Heads = 3;
@@ -51,16 +128,14 @@ internal sealed unsafe class GemmaModel : IDisposable
     public QMatrix Embed;
     public float EmbedScale;
     public readonly Layer[] Layers = new Layer[LayerCount];
-    public float* FinalNorm;
+    public NormWeight FinalNorm;
     public QMatrix Dense1, Dense2;
     public float Epsilon;
     public float AttentionScale;
     public float PoolClamp;
     public float NormalizeEpsilon;
 
-    private readonly MemoryMappedFile _file;
-    private readonly MemoryMappedViewAccessor _view;
-    private readonly byte* _base;
+    private readonly MappedWeights _weights;
     private bool _disposed;
     public readonly List<string> Checks = [];
 
@@ -68,15 +143,10 @@ internal sealed unsafe class GemmaModel : IDisposable
     {
         var g = OnnxGraph.Read(onnxPath);
         var location = g.Initializers.Values.First(t => t.Location != null).Location!;
-        var dataPath = Path.Combine(Path.GetDirectoryName(onnxPath)!, location);
-        _file = MemoryMappedFile.CreateFromFile(dataPath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+        _weights = new MappedWeights(Path.Combine(Path.GetDirectoryName(onnxPath)!, location));
         try
         {
-            _view = _file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-            byte* mapped = null;
-            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref mapped);
-            _base = mapped + _view.PointerOffset;
-            Walk(g, location, new FileInfo(dataPath).Length);
+            Walk(g, location, _weights.Length);
         }
         catch
         {
@@ -95,19 +165,19 @@ internal sealed unsafe class GemmaModel : IDisposable
             }
         }
 
-        byte* External(OnnxTensor t, int type, params long[] dims)
+        long External(OnnxTensor t, int type, params long[] dims)
         {
             Expect(t.DataType == type, $"{t.Name} type {t.DataType}, expected {type}");
             Expect(t.Dims.SequenceEqual(dims), $"{t.Name} dims [{string.Join(",", t.Dims)}], expected [{string.Join(",", dims)}]");
             Expect(t.Location == location, $"{t.Name} is not in {location}");
             var size = t.Elements * (type == OnnxTensor.Float ? 4 : 1);
             Expect(t.Length == size && t.Offset >= 0 && t.Offset <= fileLength - t.Length, $"{t.Name} offset {t.Offset} length {t.Length}");
-            return _base + t.Offset;
+            return t.Offset;
         }
 
         // The int8 weight of a MatMul is the output of a DequantizeLinear whose scale and zero point are
         // shared initializers (the export deduplicates equal scalars across tensors), so follow the node.
-        QMatrix Weight(OnnxNode matmul, int k, int n)
+        QMatrix Weight(OnnxNode matmul, int rows, int columns)
         {
             Expect(matmul.Op == "MatMul", $"{matmul} is a MatMul");
             var dq = g.Producers[matmul.Inputs[1]];
@@ -115,9 +185,10 @@ internal sealed unsafe class GemmaModel : IDisposable
             var q = g.Initializers[dq.Inputs[0]];
             return new QMatrix
             {
-                Data = (sbyte*)External(q, OnnxTensor.Int8, k, n),
-                K = k,
-                N = n,
+                File = _weights,
+                Offset = External(q, OnnxTensor.Int8, rows, columns),
+                Rows = rows,
+                Columns = columns,
                 Scale = g.Initializers[dq.Inputs[1]].Scalar(),
                 ZeroPoint = (int)g.Initializers[dq.Inputs[2]].Scalar(),
                 Name = q.Name,
@@ -130,13 +201,14 @@ internal sealed unsafe class GemmaModel : IDisposable
             Expect(dq.Op == "DequantizeLinear", $"{dequantized} comes from DequantizeLinear");
             return new QTable
             {
-                Data = (sbyte*)External(g.Initializers[dq.Inputs[0]], OnnxTensor.Int8, MaxPositions, HalfDim),
+                File = _weights,
+                Offset = External(g.Initializers[dq.Inputs[0]], OnnxTensor.Int8, MaxPositions, HalfDim),
                 Scale = g.Initializers[dq.Inputs[1]].Scalar(),
                 ZeroPoint = (int)g.Initializers[dq.Inputs[2]].Scalar(),
             };
         }
 
-        float* Norm(OnnxNode node, string input, int dim)
+        NormWeight Norm(OnnxNode node, string input, int dim)
         {
             Expect(node.Op == "SimplifiedLayerNormalization", $"{node} op");
             Expect(node.Inputs[0] == input, $"{node} reads {input}, not {node.Inputs[0]}");
@@ -148,7 +220,7 @@ internal sealed unsafe class GemmaModel : IDisposable
             }
 
             Expect(eps == Epsilon, $"{node} epsilon {eps}");
-            return (float*)External(g.Initializers[node.Inputs[1]], OnnxTensor.Float, dim);
+            return new NormWeight { File = _weights, Offset = External(g.Initializers[node.Inputs[1]], OnnxTensor.Float, dim), Length = dim };
         }
 
         float Constant(OnnxNode node, int input)
@@ -165,9 +237,10 @@ internal sealed unsafe class GemmaModel : IDisposable
         Expect(embedDq.Op == "DequantizeLinear", "token table is dequantized");
         Embed = new QMatrix
         {
-            Data = (sbyte*)External(g.Initializers[embedDq.Inputs[0]], OnnxTensor.Int8, Vocab, Hidden),
-            K = Vocab,
-            N = Hidden,
+            File = _weights,
+            Offset = External(g.Initializers[embedDq.Inputs[0]], OnnxTensor.Int8, Vocab, Hidden),
+            Rows = Vocab,
+            Columns = Hidden,
             Scale = g.Initializers[embedDq.Inputs[1]].Scalar(),
             ZeroPoint = (int)g.Initializers[embedDq.Inputs[2]].Scalar(),
             Name = "embed_tokens",
@@ -203,16 +276,16 @@ internal sealed unsafe class GemmaModel : IDisposable
             var k = g.Node($"{p}/attn/k_proj/MatMul");
             var v = g.Node($"{p}/attn/v_proj/MatMul");
             Expect(q.Inputs[0] == x && k.Inputs[0] == x && v.Inputs[0] == x, $"{p} q/k/v read the input norm");
-            l.Q = Weight(q, Hidden, QDim);
-            l.K = Weight(k, Hidden, KvDim);
-            l.V = Weight(v, Hidden, KvDim);
+            l.Query = Weight(q, Hidden, QDim);
+            l.Key = Weight(k, Hidden, KvDim);
+            l.Value = Weight(v, Hidden, KvDim);
 
             var qNorm = g.Node($"{p}/attn/q_norm/SimplifiedLayerNormalization");
             var kNorm = g.Node($"{p}/attn/k_norm/SimplifiedLayerNormalization");
             Expect(Reshaped(g, qNorm.Inputs[0], q.Outputs[0]), $"{p} q_norm reads q per head");
             Expect(Reshaped(g, kNorm.Inputs[0], k.Outputs[0]), $"{p} k_norm reads k");
-            l.QNorm = Norm(qNorm, qNorm.Inputs[0], HeadDim);
-            l.KNorm = Norm(kNorm, kNorm.Inputs[0], HeadDim);
+            l.QueryNorm = Norm(qNorm, qNorm.Inputs[0], HeadDim);
+            l.KeyNorm = Norm(kNorm, kNorm.Inputs[0], HeadDim);
 
             var qRope = g.Node($"{p}/attn/q_rotary/RotaryEmbedding");
             var kRope = g.Node($"{p}/attn/k_rotary/RotaryEmbedding");
@@ -252,7 +325,7 @@ internal sealed unsafe class GemmaModel : IDisposable
 
             var o = g.Node($"{p}/attn/o_proj/MatMul");
             Expect(o.Inputs[0] == mha.Outputs[0], $"{p} o_proj reads attention");
-            l.O = Weight(o, QDim, Hidden);
+            l.Output = Weight(o, QDim, Hidden);
             var postAttn = g.Node($"{p}/post_attention_layernorm/LayerNorm");
             l.PostAttentionNorm = Norm(postAttn, o.Outputs[0], Hidden);
             var add1 = g.Node($"{p}/Add_1");
@@ -351,12 +424,6 @@ internal sealed unsafe class GemmaModel : IDisposable
         }
 
         _disposed = true;
-        if (_base != null)
-        {
-            _view.SafeMemoryMappedViewHandle.ReleasePointer();
-        }
-
-        _view?.Dispose();
-        _file.Dispose();
+        _weights?.Dispose();
     }
 }

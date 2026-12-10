@@ -40,7 +40,6 @@ internal static class Harness
         (aot, "arm baseline", new()),
         ("dotnet", $"\"{dll}\" arm engine-jit", new() { ["GEMMA_PIN"] = "compact" }),
         (aot, "arm engine-aot", new() { ["GEMMA_PIN"] = "compact" }),
-        (aot, "arm engine-aot-i16", new() { ["GEMMA_PIN"] = "compact", ["GEMMA_INT16"] = "1" }),
         (aot, "arm ort-shipped", new()),
         (aot, "arm ort-folded", new()),
         (aot, "arm ort-folded-pinned", new()),

@@ -1,10 +1,11 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace GemmaCpu;
 
 /// <summary>Physical cores and L3 domains from GetLogicalProcessorInformationEx, and thread pinning.</summary>
-internal static unsafe partial class Topology
+internal static partial class Topology
 {
     private const int RelationProcessorCore = 0;
     private const int RelationCache = 2;
@@ -19,39 +20,32 @@ internal static unsafe partial class Topology
     {
         uint length = 0;
         GetLogicalProcessorInformationEx(relation, null, ref length);
-        var buffer = (byte*)NativeMemory.Alloc(length);
-        try
+        var buffer = new byte[length];
+        if (!GetLogicalProcessorInformationEx(relation, buffer, ref length))
         {
-            if (!GetLogicalProcessorInformationEx(relation, buffer, ref length))
+            throw new InvalidOperationException("GetLogicalProcessorInformationEx failed");
+        }
+
+        var masks = new List<ulong>();
+        for (var at = 0; at < length;)
+        {
+            var item = buffer.AsSpan(at);
+            var size = BinaryPrimitives.ReadInt32LittleEndian(item[4..]);
+            if (relation == RelationProcessorCore)
             {
-                throw new InvalidOperationException("GetLogicalProcessorInformationEx failed");
+                // PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[] at +24.
+                masks.Add(BinaryPrimitives.ReadUInt64LittleEndian(item[(8 + 24)..]));
+            }
+            else if (item[8] == level)
+            {
+                // CACHE_RELATIONSHIP: Level, Associativity, LineSize, CacheSize, Type, Reserved[18], GroupCount, GroupMask at +32.
+                masks.Add(BinaryPrimitives.ReadUInt64LittleEndian(item[(8 + 32)..]));
             }
 
-            var masks = new List<ulong>();
-            for (uint at = 0; at < length;)
-            {
-                var item = buffer + at;
-                var size = *(uint*)(item + 4);
-                if (relation == RelationProcessorCore)
-                {
-                    // PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[] at +24.
-                    masks.Add(*(ulong*)(item + 8 + 24));
-                }
-                else if (item[8] == level)
-                {
-                    // CACHE_RELATIONSHIP: Level, Associativity, LineSize, CacheSize, Type, Reserved[18], GroupCount, GroupMask at +32.
-                    masks.Add(*(ulong*)(item + 8 + 32));
-                }
-
-                at += size;
-            }
-
-            return masks;
+            at += size;
         }
-        finally
-        {
-            NativeMemory.Free(buffer);
-        }
+
+        return masks;
     }
 
     /// <summary>
@@ -100,7 +94,7 @@ internal static unsafe partial class Topology
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetLogicalProcessorInformationEx(int relation, byte* buffer, ref uint length);
+    private static partial bool GetLogicalProcessorInformationEx(int relation, byte[]? buffer, ref uint length);
 
     [LibraryImport("kernel32.dll")]
     private static partial nint GetCurrentThread();
