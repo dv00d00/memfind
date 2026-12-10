@@ -304,8 +304,8 @@ internal static class QueryHost
         }
         catch (AbandonedMutexException) { }
 
-        // The hook's own load path, so a served CPU vector matches an in-process one bit for bit.
-        var embedder = Embedder.Load(spec, gpu, true);
+        // A resident CPU host amortizes weight folding over its queries; the in-process hook path does not fold.
+        var embedder = Embedder.Load(spec, gpu, true, foldQueryWeights: !gpu);
         var last = Environment.TickCount64;
         for (var i = 0; i < PipeInstances; i++)
         {

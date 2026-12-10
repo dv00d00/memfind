@@ -165,7 +165,7 @@ internal sealed class Embedder : IDisposable
         }
     }
 
-    public static Embedder Load(ModelSpec spec, bool gpu = false, bool query = false)
+    public static Embedder Load(ModelSpec spec, bool gpu = false, bool query = false, bool foldQueryWeights = false)
     {
         if (query && !AllowLocalQueries)
         {
@@ -197,7 +197,8 @@ internal sealed class Embedder : IDisposable
         options.InterOpNumThreads = 1;
         if (query)
         {
-            options.AddSessionConfigEntry("session.disable_prepacking", "1");
+            // Folding dequantizes the int8 weights once at load instead of on every query.
+            options.AddSessionConfigEntry(foldQueryWeights ? "session.disable_quant_qdq" : "session.disable_prepacking", "1");
         }
 
         var cuda = gpu && TryEnableCuda(options);
