@@ -74,6 +74,30 @@ internal static class SqliteVectors
         return floats;
     }
 
+    /// <summary>The first <paramref name="dim" /> values of a Matryoshka vector, normalised again.</summary>
+    public static float[] Prefix(float[] vector, int dim)
+    {
+        if (dim >= vector.Length)
+        {
+            return vector;
+        }
+
+        var cut = vector[..dim];
+        var norm = 0f;
+        foreach (var x in cut)
+        {
+            norm += x * x;
+        }
+
+        norm = MathF.Sqrt(norm);
+        for (var i = 0; i < dim; i++)
+        {
+            cut[i] /= norm;
+        }
+
+        return cut;
+    }
+
     public static double Similarity(double distance)
     {
         return 1d - distance;

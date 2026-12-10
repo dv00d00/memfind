@@ -12,6 +12,9 @@ internal static class ChatIndex
     private const int ReaderBusyMs = 200;
     private const int HashBytes = 32;
 
+    /// <summary>Candidates the prefix scan passes to the full-vector ranking.</summary>
+    private const int Candidates = 200;
+
     public static ChatState LoadState(string root, ModelSpec spec)
     {
         if (!SearchDatabase.Exists(root))
@@ -374,6 +377,7 @@ internal static class ChatIndex
 
         using var tx = db.BeginTransaction();
         SearchDatabase.UseModel(db, spec);
+        SearchDatabase.BumpChatStamp(db);
         if (rebuild)
         {
             Db.Exec(
@@ -381,6 +385,7 @@ internal static class ChatIndex
                 """
                 INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
                 DELETE FROM chats;
+                DELETE FROM chat_prefix;
                 DELETE FROM chat_files;
                 """
             );
@@ -419,8 +424,13 @@ internal static class ChatIndex
         using var fts = Db.Command(db, "INSERT INTO chat_fts(rowid, text) VALUES ($id, $text)", ("$id", 0L), ("$text", ""));
         fts.Transaction = tx;
         fts.Prepare();
+        using var prefix = Db.Command(db, "INSERT INTO chat_prefix(id, vec) VALUES ($id, $vec)", ("$id", 0L), ("$vec", Array.Empty<byte>()));
+        prefix.Transaction = tx;
+        prefix.Prepare();
         var bytes = new byte[spec.Dim];
         insert.Parameters["$vec"].Value = bytes;
+        var head = new byte[SearchDatabase.ChatPrefix];
+        prefix.Parameters["$vec"].Value = head;
         var offset = 0;
 
         foreach (var file in files)
@@ -465,7 +475,11 @@ internal static class ChatIndex
                 insert.Parameters["$uuid"].Value = item.Uuid;
                 insert.Parameters["$preview"].Value = item.Preview;
                 SqliteVectors.Quantize(vectors.Slice(offset, spec.Dim), bytes);
-                fts.Parameters["$id"].Value = (long)insert.ExecuteScalar()!;
+                var rowId = (long)insert.ExecuteScalar()!;
+                bytes.AsSpan(0, head.Length).CopyTo(head);
+                prefix.Parameters["$id"].Value = rowId;
+                prefix.ExecuteNonQuery();
+                fts.Parameters["$id"].Value = rowId;
                 fts.Parameters["$text"].Value = item.Text;
                 fts.ExecuteNonQuery();
                 offset += spec.Dim;
@@ -478,6 +492,7 @@ internal static class ChatIndex
     private static void Drop(SqliteConnection db, long fileId)
     {
         Db.Exec(db, "DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chats WHERE file_id = $id)", ("$id", fileId));
+        Db.Exec(db, "DELETE FROM chat_prefix WHERE id IN (SELECT id FROM chats WHERE file_id = $id)", ("$id", fileId));
         Db.Exec(db, "DELETE FROM chats WHERE file_id = $id", ("$id", fileId));
     }
 
@@ -498,6 +513,18 @@ internal static class ChatIndex
 
         Embedder.Preload(embedders, spec);
         var q = Embedder.QueryVector(embedders, spec, query);
+        var prefix = SqliteVectors.Quantize(SqliteVectors.Prefix(q, SearchDatabase.ChatPrefix));
+        var n = Math.Max(Candidates, k);
+        if (ChatPrefixMatrix.Top(root, db, prefix, n) is { } resident)
+        {
+            return Rerank(db, q, resident, k);
+        }
+
+        if (PrefixComplete(db))
+        {
+            return Rerank(db, q, ScanPrefix(db, prefix, n), k);
+        }
+
         SqliteVectors.Initialize(db, "chats", "vec", spec.Dim);
         using var command = Db.Command(
             db,
@@ -534,6 +561,79 @@ internal static class ChatIndex
         }
 
         return rows;
+    }
+
+    /// <summary>Whether every chats row has its chat_prefix row; rows written around Publish leave it false.</summary>
+    private static bool PrefixComplete(SqliteConnection db)
+    {
+        return (long)Db.Scalar(db, "SELECT (SELECT count(*) FROM chats) = (SELECT count(*) FROM chat_prefix)")! == 1;
+    }
+
+    /// <summary>The ids of the n chat_prefix rows nearest the quantized query prefix, by a scan of the table.</summary>
+    internal static List<long> ScanPrefix(SqliteConnection db, byte[] prefix, int n)
+    {
+        SqliteVectors.Initialize(db, "chat_prefix", "vec", SearchDatabase.ChatPrefix);
+        var ids = new List<long>();
+        using var scan = Db.Command(db, "SELECT rowid FROM vector_full_scan('chat_prefix', 'vec', $q, $n)", ("$q", prefix), ("$n", n));
+        using var candidates = scan.ExecuteReader();
+        while (candidates.Read())
+        {
+            ids.Add(candidates.GetInt64(0));
+        }
+
+        return ids;
+    }
+
+    /// <summary>Ranks the candidate chats by the full stored vector.</summary>
+    private static List<Row> Rerank(SqliteConnection db, float[] q, List<long> ids, int k)
+    {
+        var query = SqliteVectors.Widen(SqliteVectors.Quantize(q));
+        var queryNorm = MathF.Sqrt(query.Sum(x => x * x));
+        using var command = Db.Command(
+            db,
+            """
+            SELECT r.vec, f.path, r.line, r.chunk, r.source, r.session, r.cwd, r.role, r.ts, r.uuid, r.preview, r.id
+            FROM chats r CROSS JOIN chat_files f ON f.id = r.file_id
+            WHERE r.id IN (SELECT value FROM json_each($ids))
+            """,
+            ("$ids", "[" + string.Join(',', ids) + "]")
+        );
+        using var reader = command.ExecuteReader();
+        var scored = new List<(double Distance, long Id, Row Row)>();
+        while (reader.Read())
+        {
+            var vec = reader.GetFieldValue<byte[]>(0);
+            float dot = 0,
+                norm = 0;
+            for (var i = 0; i < vec.Length; i++)
+            {
+                dot += query[i] * (sbyte)vec[i];
+                norm += (sbyte)vec[i] * (sbyte)vec[i];
+            }
+
+            var distance = 1d - dot / (queryNorm * MathF.Sqrt(norm));
+            scored.Add(
+                (
+                    distance,
+                    reader.GetInt64(11),
+                    MakeRow(
+                        reader.GetString(4),
+                        (float)(1d - distance),
+                        reader.GetString(1),
+                        reader.GetInt64(2),
+                        reader.GetString(9),
+                        reader.GetInt32(3),
+                        reader.GetString(5),
+                        reader.GetString(6),
+                        reader.GetString(7),
+                        reader.GetString(8),
+                        reader.GetString(10)
+                    )
+                )
+            );
+        }
+
+        return scored.OrderBy(s => s.Distance).ThenBy(s => s.Id).Take(k).Select(s => s.Row).ToList();
     }
 
     internal static Row MakeRow(string source, float score, string file, long line, string uuid, int chunk, string session, string cwd, string role, string ts, string text)

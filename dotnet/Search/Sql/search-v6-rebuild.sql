@@ -3,6 +3,7 @@ DROP TABLE IF EXISTS memory_rows;
 DROP TABLE IF EXISTS memory_vectors;
 DROP TABLE IF EXISTS memory_vector_models;
 DROP TABLE IF EXISTS chat_fts;
+DROP TABLE IF EXISTS chat_prefix;
 DROP TABLE IF EXISTS chat_rows;
 DROP TABLE IF EXISTS chat_files;
 DROP TABLE IF EXISTS chat_vectors;

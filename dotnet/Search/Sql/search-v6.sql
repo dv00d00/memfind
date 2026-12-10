@@ -64,6 +64,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5
     contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'
 );
+-- The first 256 bytes of chats.vec, keyed by chats.id and written in the same transaction. The search scans this
+-- narrow table for candidates and ranks them by the full vector.
+CREATE TABLE IF NOT EXISTS chat_prefix
+(
+    id  INTEGER PRIMARY KEY,
+    vec BLOB NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS collections
 (
@@ -117,4 +124,4 @@ CREATE TABLE IF NOT EXISTS doc_vec
     v          BLOB NOT NULL
 );
 
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
