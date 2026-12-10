@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace GemmaCpu;
+namespace GemmaCpu.Threads;
 
 /// <summary>
 ///     A fork-join pool for one caller. Workers spin on a generation counter so a parallel region starts in well

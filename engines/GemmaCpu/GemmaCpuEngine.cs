@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using GemmaCpu.ForwardPass;
+using GemmaCpu.Threads;
+using GemmaCpu.Weights;
 
 namespace GemmaCpu;
 

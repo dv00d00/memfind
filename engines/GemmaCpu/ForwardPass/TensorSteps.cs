@@ -2,7 +2,7 @@ using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
-namespace GemmaCpu;
+namespace GemmaCpu.ForwardPass;
 
 /// <summary>The element-wise steps written with System.Numerics.Tensors.TensorPrimitives (MIT, .NET 10).</summary>
 internal static class TensorSteps

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -31,21 +31,19 @@
       Include="Search/Sql/*.sql;Usage/Sql/*.sql"
       LogicalName="MemFind.Sql.%(Filename)%(Extension)"
     />
-    <PackageReference
-      Include="Microsoft.ML.OnnxRuntime.Gpu"
-      Version="$(OnnxRuntimeVersion)"
-      Condition="!$([MSBuild]::IsOSPlatform('OSX'))"
-    />
+    <PackageReference Include="Microsoft.DotNet.ILCompiler" Version="11.0.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="1.32.0" Condition="!$([MSBuild]::IsOSPlatform('OSX'))" />
     <PackageReference
       Include="Microsoft.ML.OnnxRuntime"
       Version="$(OnnxRuntimeVersion)"
       Condition="$([MSBuild]::IsOSPlatform('OSX'))"
     />
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.1" />
     <PackageReference Include="SQLitePCLRaw.config.e_sqlite3" Version="3.0.5" />
-    <PackageReference Include="SQLite" Version="3.54.1" />
-    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <PackageReference Include="SQLite" Version="3.55.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
     <ProjectReference Include="../engines/GemmaCpu/GemmaCpu.csproj" />
   </ItemGroup>
   <Import Project="Native/SqliteVector.targets" />

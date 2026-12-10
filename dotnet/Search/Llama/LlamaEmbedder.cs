@@ -1,9 +1,10 @@
 // llama.cpp spike, not used by memfind yet; see tests/EmbedBench.
+
 using System.Runtime.InteropServices;
 using System.Text;
-using static MemFind.Search.LlamaNative;
+using static MemFind.Search.Llama.LlamaNative;
 
-namespace MemFind.Search;
+namespace MemFind.Search.Llama;
 
 /// <summary>
 ///     EmbeddingGemma through llama.cpp on the CPU: a GGUF with mean pooling, llama.cpp's tokenizer and a

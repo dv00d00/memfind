@@ -1,7 +1,8 @@
 // llama.cpp spike, not used by memfind yet; see tests/EmbedBench.
+
 using System.Runtime.InteropServices;
 
-namespace MemFind.Search;
+namespace MemFind.Search.Llama;
 
 /// <summary>
 ///     The llama.cpp C API that <see cref="LlamaEmbedder" /> uses, bound to one build: b13095 (commit

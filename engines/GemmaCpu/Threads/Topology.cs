@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
-namespace GemmaCpu;
+namespace GemmaCpu.Threads;
 
 /// <summary>Physical cores and L3 domains from GetLogicalProcessorInformationEx, and thread pinning.</summary>
 internal static partial class Topology

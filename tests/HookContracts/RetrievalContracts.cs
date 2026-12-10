@@ -1,11 +1,12 @@
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using MemFind;
 using MemFind.Chats;
 using MemFind.Documents;
 using MemFind.Memories;
 using MemFind.Search;
 using Index = MemFind.Memories.Index;
+
+namespace HookContracts;
 
 internal static class RetrievalContracts
 {
@@ -51,10 +52,10 @@ internal static class RetrievalContracts
         var both = hits[0];
         Check(
             both.Item.Title == "old title"
-                && both.Score == 1f / 62f + RankFusion.LexicalWeight / 61f
-                && both.Legs is [var dense, var lexical]
-                && dense.Model == spec.Key && dense.Rank == 2 && MathF.Abs(dense.Score - Cosine(spec, .8f)) < 1e-6f
-                && lexical.Model == "fts" && lexical.Rank == 1,
+            && both.Score == 1f / 62f + RankFusion.LexicalWeight / 61f
+            && both.Legs is [var dense, var lexical]
+            && dense.Model == spec.Key && dense.Rank == 2 && MathF.Abs(dense.Score - Cosine(spec, .8f)) < 1e-6f
+            && lexical.Model == "fts" && lexical.Rank == 1,
             "memory fusion keeps the vector payload and ordered leg scores"
         );
 
@@ -65,7 +66,7 @@ internal static class RetrievalContracts
         );
         Check(
             Index.Hits(root, spec, "claimdate", 1, embedders)!.Single().Item.File == "z.md"
-                && Index.Stats(root, spec) == (2, spec.Name, 2L * spec.Dim),
+            && Index.Stats(root, spec) == (2, spec.Name, 2L * spec.Dim),
             "memory vector replacement preserves tie order and stats"
         );
         Check(
@@ -103,8 +104,8 @@ internal static class RetrievalContracts
 
         Check(
             rejected
-                && Index.Hits(root, spec, "claimdate", 2, embedders, true)!.Select(hit => (hit.Item.File, hit.Legs))
-                    .SequenceEqual(new[] { ("z.md", (List<RankFusion.Leg>?)null), ("a.md", null) }),
+            && Index.Hits(root, spec, "claimdate", 2, embedders, true)!.Select(hit => (hit.Item.File, hit.Legs))
+                .SequenceEqual(new[] { ("z.md", (List<RankFusion.Leg>?)null), ("a.md", null) }),
             "a failed memory replacement rolls back its partial insert and its full text"
         );
 
@@ -171,7 +172,7 @@ internal static class RetrievalContracts
         var single = ChatIndex.Hits(root, spec, "claimdate", 1, embedders)!.Single();
         Check(
             single.Row.Line == 20 && single.Row.Chunk == 1 && MathF.Abs(single.Score - Cosine(spec, .9f)) < 1e-6f
-                && single.Legs is null,
+            && single.Legs is null,
             "one chat vector reports its cosine"
         );
         var hits = ChatIndex.Hits(root, spec, "claimdate", 3, embedders, true)!;
@@ -182,10 +183,10 @@ internal static class RetrievalContracts
         );
         Check(
             hits[0].Row.Text == "lexical preview"
-                && hits[0].Score == 1f / 63f + RankFusion.LexicalWeight / 61f
-                && hits[0].Legs is [{ Rank: 3 } dense, { Model: "fts", Rank: 1 }]
-                && dense.Model == spec.Key && MathF.Abs(dense.Score - Cosine(spec, .1f)) < 1e-6f
-                && hits[1].Legs!.Single() is { Rank: 1 } top && top.Model == spec.Key,
+            && hits[0].Score == 1f / 63f + RankFusion.LexicalWeight / 61f
+            && hits[0].Legs is [{ Rank: 3 } dense, { Model: "fts", Rank: 1 }]
+            && dense.Model == spec.Key && MathF.Abs(dense.Score - Cosine(spec, .1f)) < 1e-6f
+            && hits[1].Legs!.Single() is { Rank: 1 } top && top.Model == spec.Key,
             "chat FTS lifts its own chunk with ordered leg scores"
         );
     }
@@ -241,19 +242,19 @@ internal static class RetrievalContracts
             for (var id = 100; id < 165; id++)
             {
                 Db.Exec(db, """
-                    INSERT INTO doc_passages VALUES($id, 2, 'other', 1, 1, '', 'other', '');
-                    INSERT INTO doc_vec(passage_id, v) VALUES($id, $v)
-                    """, ("$id", id), ("$v", closer));
+                            INSERT INTO doc_passages VALUES($id, 2, 'other', 1, 1, '', 'other', '');
+                            INSERT INTO doc_vec(passage_id, v) VALUES($id, $v)
+                            """, ("$id", id), ("$v", closer));
             }
         }
 
         var hit = DocIndex.Hits(root, spec, "claimdate", 1, "spec", true, embedders)!.Single();
         Check(
             hit.Id == 5
-                && hit.Score == 1f / 65f + RankFusion.LexicalWeight / 61f
-                && hit.Legs is [var dense, var lexical] && dense.Model == spec.Key && dense.Rank == 5
-                && Math.Abs(dense.Score - Cosine(spec, .2f)) < 0.000001f
-                && lexical == new RankFusion.Leg("fts", single.Score, 1),
+            && hit.Score == 1f / 65f + RankFusion.LexicalWeight / 61f
+            && hit.Legs is [var dense, var lexical] && dense.Model == spec.Key && dense.Rank == 5
+            && Math.Abs(dense.Score - Cosine(spec, .2f)) < 0.000001f
+            && lexical == new RankFusion.Leg("fts", single.Score, 1),
             $"expected document 5 with vector rank 5 and FTS rank 1, got {hit.Id}, {hit.Score}, {string.Join(',',hit.Legs ?? [])}"
         );
         var all = DocIndex.Hits(root, spec, "claimdate", 1, null, false, embedders)!.Single();

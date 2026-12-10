@@ -3,6 +3,8 @@ using System.Text.Json;
 using MemFind;
 using Microsoft.Data.Sqlite;
 
+namespace HookContracts;
+
 internal static class CliContracts
 {
     public static void Run(string exe)
@@ -68,8 +70,8 @@ internal static class CliContracts
         Check(Sources(hits).SetEquals(["memory", "codex", "codex-agent", "chat", "agent"]), "mixed sources and agents");
         Check(hits.All(hit => !hit.ToString().Contains("DO_NOT_INDEX")), "tool and system records excluded");
         Check(hits.Any(hit => hit.GetProperty("source").GetString() == "memory"
-            && hit.GetProperty("theme").GetString() == "codex"
-            && hit.GetProperty("line").GetInt64() > 0), "Codex memory anchor");
+                              && hit.GetProperty("theme").GetString() == "codex"
+                              && hit.GetProperty("line").GetInt64() > 0), "Codex memory anchor");
         var recency = Rows("sourdough bread", "-k", "30", "--recency-boost", "10", "--recency-half-life", "1");
         Check(hits.Select(hit => hit.GetRawText()).SequenceEqual(recency.Select(hit => hit.GetRawText())),
             "prompt recency settings do not affect ordinary CLI search");
@@ -84,7 +86,7 @@ internal static class CliContracts
 
         var context = Rows("show", $"{file}:2", "-c", "1");
         Check(context.Length == 2 && context[0].GetProperty("anchor").GetBoolean()
-            && context[1].GetProperty("line").GetInt64() == 4, "show context skips event rows");
+                                  && context[1].GetProperty("line").GetInt64() == 4, "show context skips event rows");
         Call(1, "show", $"{file}:3");
         Check(Invoke(0, true, "index").Error.Contains("read 0 file(s)"), "unchanged transcript index skips every file");
         File.AppendAllText(file, Message("user","What oven temperature should I use?"));
@@ -109,7 +111,7 @@ internal static class CliContracts
         var afterEdit = Rows("forty eight hours", "--memories", "-k", "30");
         Check(
             afterEdit.Any(hit => hit.GetProperty("description").GetString()!.Contains("forty eight hours"))
-                && afterEdit.All(hit => !hit.GetProperty("description").GetString()!.Contains("Tomatoes")),
+            && afterEdit.All(hit => !hit.GetProperty("description").GetString()!.Contains("Tomatoes")),
             "memory edit replaces old passages"
         );
 
@@ -163,17 +165,17 @@ internal static class CliContracts
             "single-model cosine hit");
         var hybrid = Rows("Kubernetes readiness probes", "--memories", "-k", "1").Single();
         Check(Legs(hybrid).Select(leg => leg.GetProperty("model").GetString()).ToHashSet().SetEquals(["gemma", "fts"])
-            && Legs(hybrid).All(leg => leg.GetProperty("rank").GetInt32() == 1)
-            && hybrid.GetProperty("score").GetDouble() == Math.Round(1.25d / 61d, 4), "BM25 fuses with the model leg at rank one");
+              && Legs(hybrid).All(leg => leg.GetProperty("rank").GetInt32() == 1)
+              && hybrid.GetProperty("score").GetDouble() == Math.Round(1.25d / 61d, 4), "BM25 fuses with the model leg at rank one");
         Check(!Directory.EnumerateFiles(Path.Combine(store,".memfind")).Any(p =>
             p.EndsWith(".vec") || p.EndsWith(".meta.jsonl") || p.EndsWith(".state.json") || p.EndsWith(".json")), "SQLite-only index");
 
         // index records hook displays and reads into hits.db, resuming each transcript where the last run stopped.
         var hooked = Path.Combine(Folder("claude/hooked"), "session.jsonl");
         var block = "memfind: memories, past chats and subagent chats matching this prompt - Read the relevant ones "
-            + "before searching the filesystem; source is the second column (memory = curated store, chat = main session, "
-            + "agent = subagent transcript whose \"user\" is the brief); chat and agent hits are speculative "
-            + "(`memfind show <path:line> -c 3` for context):\n  0.62  memory  kubernetes.md  Kubernetes - Deploy containers";
+                    + "before searching the filesystem; source is the second column (memory = curated store, chat = main session, "
+                    + "agent = subagent transcript whose \"user\" is the brief); chat and agent hits are speculative "
+                    + "(`memfind show <path:line> -c 3` for context):\n  0.62  memory  kubernetes.md  Kubernetes - Deploy containers";
         File.WriteAllText(hooked, Prompt("p1", null) + Shown("p1") + Opened("p1") + Prompt("p2", "r-p1"));
         var indexed = Invoke(0, true, "index", "--chats-only", "--sources", "claude").Error;
         Check(indexed.Contains("claude: 3 transcripts, 2 new events, 2 new hits, 0 already seen"), $"index records hits: {indexed}");
