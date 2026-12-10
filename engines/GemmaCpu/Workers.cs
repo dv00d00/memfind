@@ -16,7 +16,7 @@ internal sealed unsafe class Workers : IDisposable
     private readonly int[] _asleep;
     private int _generation;
     private int _pending;
-    private delegate*<nint, int, void> _fn;
+    private delegate* <nint, int, void> _fn;
     private nint _ctx;
     private volatile bool _stop;
     private readonly int _cpu0;
@@ -51,7 +51,11 @@ internal sealed unsafe class Workers : IDisposable
                 }
 
                 Loop(index);
-            }) { IsBackground = true, Name = $"gemma-{i}" };
+            })
+            {
+                IsBackground = true,
+                Name = $"gemma-{i}",
+            };
             _threads[i - 1].Start();
         }
     }
@@ -59,7 +63,7 @@ internal sealed unsafe class Workers : IDisposable
     public int Count => _count;
 
     /// <summary>Runs fn(ctx, i) for i in [0, Count) and returns when all are done. The caller runs i = 0.</summary>
-    public void Run(delegate*<nint, int, void> fn, nint ctx)
+    public void Run(delegate* <nint, int, void> fn, nint ctx)
     {
         if (_cpu0 >= 0 && _pinnedCaller != Environment.CurrentManagedThreadId)
         {
@@ -107,8 +111,7 @@ internal sealed unsafe class Workers : IDisposable
                 if ((++spins & 255) == 0 && Stopwatch.GetTimestamp() - start > spinTicks)
                 {
                     Volatile.Write(ref _asleep[index * 16], 1);
-                    if (Volatile.Read(ref _generation) != seen
-                        && Interlocked.CompareExchange(ref _asleep[index * 16], 0, 1) == 1)
+                    if (Volatile.Read(ref _generation) != seen && Interlocked.CompareExchange(ref _asleep[index * 16], 0, 1) == 1)
                     {
                         break; // work arrived before anyone saw us asleep
                     }

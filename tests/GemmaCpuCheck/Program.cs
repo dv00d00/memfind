@@ -56,8 +56,10 @@ static void Check()
     unsafe
     {
         var all = m.Layers.SelectMany(l => new[] { l.Q, l.K, l.V, l.O, l.Gate, l.Up, l.Down }).Append(m.Dense1).Append(m.Dense2);
-        int lo = 127, hi = -128;
-        long minus128 = 0, total = 0;
+        int lo = 127,
+            hi = -128;
+        long minus128 = 0,
+            total = 0;
         foreach (var w in all)
         {
             long n = (long)w.K * w.N;
@@ -73,7 +75,9 @@ static void Check()
         }
 
         Console.WriteLine($"  matmul weights: {total:N0} values in [{lo}, {hi}], {minus128:N0} equal -128");
-        Console.WriteLine($"  norm sample: input_layernorm[0][0..4] = {m.Layers[0].InputNorm[0]:F4} {m.Layers[0].InputNorm[1]:F4} {m.Layers[0].InputNorm[2]:F4} {m.Layers[0].InputNorm[3]:F4}");
+        Console.WriteLine(
+            $"  norm sample: input_layernorm[0][0..4] = {m.Layers[0].InputNorm[0]:F4} {m.Layers[0].InputNorm[1]:F4} {m.Layers[0].InputNorm[2]:F4} {m.Layers[0].InputNorm[3]:F4}"
+        );
     }
 }
 
@@ -96,23 +100,27 @@ static void VerifyReference(int count)
     foreach (var (i, (name, ids)) in cases.Index())
     {
         var (cos, abs) = Inputs.Compare(refs[i], shipped.Run(ids));
-        Console.WriteLine($"  {name,-8} tokens {ids.Length,3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
+        Console.WriteLine($"  {name, -8} tokens {ids.Length, 3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
     }
 }
 
 static int Verify(int threads)
 {
     using var e = GemmaCpuEngine.Open(Inputs.OnnxPath, threads);
-    var path = FusedEngine.Int8 ? "int8" : FusedEngine.Int16 ? "int16" : "float";
+    var path =
+        FusedEngine.Int8 ? "int8"
+        : FusedEngine.Int16 ? "int16"
+        : "float";
     Console.WriteLine($"{GemmaCpuEngine.Version}: {path} path, {threads} threads, GEMMA_PIN {Workers.PinMode}; ORT query session (shipped options)");
     using var shipped = new Oracle(Inputs.OnnxPath, 8, folded: false);
-    double worst = 0, maxAbs = 0;
+    double worst = 0,
+        maxAbs = 0;
     foreach (var (name, ids) in Cases())
     {
         var (cos, abs) = Inputs.Compare(e.Embed(ids), shipped.Run(ids));
         worst = Math.Max(worst, 1 - cos);
         maxAbs = Math.Max(maxAbs, abs);
-        Console.WriteLine($"  {name,-8} tokens {ids.Length,3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
+        Console.WriteLine($"  {name, -8} tokens {ids.Length, 3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
     }
 
     var pass = path != "float" || worst <= 1e-9;

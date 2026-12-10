@@ -64,6 +64,5 @@ internal static class TranscriptBenchmark
         Console.WriteLine($"sha256={Convert.ToHexString(sha.Hash!)}");
     }
 
-    private static ParseResult Read(string path) =>
-        TranscriptIndexing.ParseFile(path, path, 0, 0, embedder: null, includeAgents: true);
+    private static ParseResult Read(string path) => TranscriptIndexing.ParseFile(path, path, 0, 0, embedder: null, includeAgents: true);
 }

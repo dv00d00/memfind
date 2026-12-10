@@ -17,7 +17,10 @@ internal static class SqliteVectors
         {
             RequireVersion(Db.Scalar(db, "SELECT sqlite_version()"), SqliteVersion, "SQLite");
 
-            var library = OperatingSystem.IsWindows() ? "vector.dll" : OperatingSystem.IsMacOS() ? "vector.dylib" : "vector.so";
+            var library =
+                OperatingSystem.IsWindows() ? "vector.dll"
+                : OperatingSystem.IsMacOS() ? "vector.dylib"
+                : "vector.so";
             db.LoadExtension(Path.Combine(AppContext.BaseDirectory, "sqlite-vector", library), "sqlite3_vector_init");
             RequireVersion(Db.Scalar(db, "SELECT vector_version()"), VectorVersion, "SQLite Vector");
             return new object();
@@ -55,9 +58,7 @@ internal static class SqliteVectors
         var scale = max / 127f;
         for (var i = 0; i < vector.Length; i++)
         {
-            destination[i] = scale == 0f
-                ? (byte)0
-                : (byte)(sbyte)Math.Clamp(MathF.Round(vector[i] / scale, MidpointRounding.ToEven), -127f, 127f);
+            destination[i] = scale == 0f ? (byte)0 : (byte)(sbyte)Math.Clamp(MathF.Round(vector[i] / scale, MidpointRounding.ToEven), -127f, 127f);
         }
     }
 

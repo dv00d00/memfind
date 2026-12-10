@@ -8,9 +8,7 @@ internal static class SchemaContracts
     public static void Run(string root)
     {
         var path = Path.Combine(root, "schema-contract.db");
-        using var db = new SqliteConnection(
-            new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()
-        );
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         db.Open();
         Db.Exec(
             db,
@@ -23,17 +21,11 @@ internal static class SchemaContracts
         HitLog.PrepareSchema(db);
         HitLog.PrepareSchema(db);
         if (
-            Db.Scalar(
-                db,
-                "SELECT action FROM events WHERE provider IS NULL AND turn IS NULL AND at_utc_ticks = 17"
-            ) as string
-                != "opened"
+            Db.Scalar(db, "SELECT action FROM events WHERE provider IS NULL AND turn IS NULL AND at_utc_ticks = 17") as string != "opened"
             || Db.Scalar(db, "PRAGMA user_version") is not 2L
         )
         {
-            throw new InvalidDataException(
-                "Upgrading the unversioned hit log lost the observation or version."
-            );
+            throw new InvalidDataException("Upgrading the unversioned hit log lost the observation or version.");
         }
 
         using (var v1 = new SqliteConnection("Data Source=:memory:"))
@@ -67,18 +59,24 @@ internal static class SchemaContracts
         using (var search = new SqliteConnection("Data Source=:memory:"))
         {
             search.Open();
-            Db.Exec(search, """
+            Db.Exec(
+                search,
+                """
                 CREATE TABLE collections(name TEXT PRIMARY KEY, root TEXT NOT NULL, added TEXT NOT NULL);
                 CREATE TABLE doc_vec(id INTEGER PRIMARY KEY, model TEXT NOT NULL, passage_id INTEGER NOT NULL, v BLOB NOT NULL);
                 INSERT INTO collections VALUES('existing','/old-root','2026-01-01');
                 INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0000803F000080BE');
                 PRAGMA user_version = 2;
-                """);
+                """
+            );
             SearchDatabase.PrepareSchema(search);
-            if (!SearchDatabase.Ready(search) || Db.Scalar(search, "SELECT count(*) FROM doc_vec") is not 0L
-                || Db.Scalar(search,"SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
-                || Db.Scalar(search,"SELECT sqlite_version()") as string != "3.54.1"
-                || Db.Scalar(search,"SELECT vector_version()") as string != "1.2.0")
+            if (
+                !SearchDatabase.Ready(search)
+                || Db.Scalar(search, "SELECT count(*) FROM doc_vec") is not 0L
+                || Db.Scalar(search, "SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
+                || Db.Scalar(search, "SELECT sqlite_version()") as string != "3.54.1"
+                || Db.Scalar(search, "SELECT vector_version()") as string != "1.2.0"
+            )
             {
                 throw new InvalidDataException("v2 upgrade must rebuild derived tables, retain registrations and load the pinned vector runtime.");
             }
@@ -89,7 +87,9 @@ internal static class SchemaContracts
             search.Open();
             // The schema 4 layout as it was released, with one transcript whose full text and vectors disagree
             // (b.jsonl) and rows of another model.
-            Db.Exec(search, """
+            Db.Exec(
+                search,
+                """
                 CREATE TABLE memory_rows(id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL);
                 CREATE VIRTUAL TABLE memory_fts USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
                 CREATE TABLE chat_files(path TEXT PRIMARY KEY, length INTEGER NOT NULL, lines INTEGER NOT NULL, last_write TEXT NOT NULL);
@@ -143,19 +143,29 @@ internal static class SchemaContracts
                 INSERT INTO collections VALUES('existing', '/old-root', '2026-01-01');
                 INSERT INTO doc_vec(model, passage_id, v) VALUES('other', 3, X'01020304'), ($model, 3, $v);
                 PRAGMA user_version = 4;
-                """, ("$model", ModelSpec.Gemma.Name), ("$dim", ModelSpec.Gemma.Dim), ("$v", new byte[ModelSpec.Gemma.Dim]));
+                """,
+                ("$model", ModelSpec.Gemma.Name),
+                ("$dim", ModelSpec.Gemma.Dim),
+                ("$v", new byte[ModelSpec.Gemma.Dim])
+            );
             SearchDatabase.PrepareSchema(search);
             string? Rows(string sql) => Db.Scalar(search, sql)?.ToString();
             var checks = new (string Sql, string Expected)[]
             {
                 ("PRAGMA user_version", "6"),
-                ("SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts_%' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name)",
-                    "chat_files,chat_fts,chat_prefix,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"),
-                ("SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings WHERE key <> 'chat_vec_version' ORDER BY key)",
-                    $"built_at=built,dim={ModelSpec.Gemma.Dim},include_agents=0,model={ModelSpec.Gemma.Name},sources=1"),
+                (
+                    "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts_%' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name)",
+                    "chat_files,chat_fts,chat_prefix,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"
+                ),
+                (
+                    "SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings WHERE key <> 'chat_vec_version' ORDER BY key)",
+                    $"built_at=built,dim={ModelSpec.Gemma.Dim},include_agents=0,model={ModelSpec.Gemma.Name},sources=1"
+                ),
                 ("SELECT group_concat(id || ':' || path) FROM chat_files", "7:a.jsonl"),
-                ("SELECT group_concat(id || ':' || file_id || ':' || preview || ':' || length(vec)) FROM chats",
-                    $"10:7:alpha:{ModelSpec.Gemma.Dim},11:7:gamma:{ModelSpec.Gemma.Dim}"),
+                (
+                    "SELECT group_concat(id || ':' || file_id || ':' || preview || ':' || length(vec)) FROM chats",
+                    $"10:7:alpha:{ModelSpec.Gemma.Dim},11:7:gamma:{ModelSpec.Gemma.Dim}"
+                ),
                 ("SELECT group_concat(rowid) FROM chat_fts WHERE chat_fts MATCH 'alpha OR gamma OR beta OR delta'", "10,11"),
                 ("SELECT count(*) FROM settings WHERE key = 'chat_vec_version' AND CAST(value AS INTEGER) >= 0", "1"),
                 ("SELECT group_concat(id || ':' || length(vec)) FROM chat_prefix", $"10:{SearchDatabase.ChatPrefix},11:{SearchDatabase.ChatPrefix}"),
@@ -187,10 +197,7 @@ internal static class SchemaContracts
             throw new InvalidOperationException("Accepted an unsupported schema version.");
         }
 
-        if (
-            Db.Scalar(db, "PRAGMA user_version") is not 100L
-            || Db.Scalar(db, "SELECT COUNT(*) FROM events") is not 1L
-        )
+        if (Db.Scalar(db, "PRAGMA user_version") is not 100L || Db.Scalar(db, "SELECT COUNT(*) FROM events") is not 1L)
         {
             throw new InvalidOperationException("Changed a newer database.");
         }

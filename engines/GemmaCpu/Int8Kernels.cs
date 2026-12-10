@@ -56,10 +56,14 @@ internal static unsafe class Int8Kernels
         var a3 = a + 3 * lda;
         for (var k0 = 0; k0 < k; k0 += bs)
         {
-            var i00 = Vector256<int>.Zero; var i01 = Vector256<int>.Zero;
-            var i10 = Vector256<int>.Zero; var i11 = Vector256<int>.Zero;
-            var i20 = Vector256<int>.Zero; var i21 = Vector256<int>.Zero;
-            var i30 = Vector256<int>.Zero; var i31 = Vector256<int>.Zero;
+            var i00 = Vector256<int>.Zero;
+            var i01 = Vector256<int>.Zero;
+            var i10 = Vector256<int>.Zero;
+            var i11 = Vector256<int>.Zero;
+            var i20 = Vector256<int>.Zero;
+            var i21 = Vector256<int>.Zero;
+            var i30 = Vector256<int>.Zero;
+            var i31 = Vector256<int>.Zero;
             var bp = b + k0 * 16;
             for (var kk = k0; kk < k0 + bs; kk += 4, bp += 64)
             {
@@ -96,9 +100,18 @@ internal static unsafe class Int8Kernels
 
             var blk = k0 / bs;
             Flush(acc, i00, i01, d[blk]);
-            if (TR.N > 1) { Flush(acc + 16, i10, i11, d[ldd + blk]); }
-            if (TR.N > 2) { Flush(acc + 32, i20, i21, d[2 * ldd + blk]); }
-            if (TR.N > 3) { Flush(acc + 48, i30, i31, d[3 * ldd + blk]); }
+            if (TR.N > 1)
+            {
+                Flush(acc + 16, i10, i11, d[ldd + blk]);
+            }
+            if (TR.N > 2)
+            {
+                Flush(acc + 32, i20, i21, d[2 * ldd + blk]);
+            }
+            if (TR.N > 3)
+            {
+                Flush(acc + 48, i30, i31, d[3 * ldd + blk]);
+            }
         }
     }
 
@@ -114,10 +127,18 @@ internal static unsafe class Int8Kernels
     {
         switch (rows)
         {
-            case 4: Tile<R4>(a, lda, d, ldd, b, k, bs, acc); break;
-            case 3: Tile<R3>(a, lda, d, ldd, b, k, bs, acc); break;
-            case 2: Tile<R2>(a, lda, d, ldd, b, k, bs, acc); break;
-            default: Tile<R1>(a, lda, d, ldd, b, k, bs, acc); break;
+            case 4:
+                Tile<R4>(a, lda, d, ldd, b, k, bs, acc);
+                break;
+            case 3:
+                Tile<R3>(a, lda, d, ldd, b, k, bs, acc);
+                break;
+            case 2:
+                Tile<R2>(a, lda, d, ldd, b, k, bs, acc);
+                break;
+            default:
+                Tile<R1>(a, lda, d, ldd, b, k, bs, acc);
+                break;
         }
     }
 

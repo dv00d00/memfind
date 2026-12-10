@@ -24,12 +24,35 @@ internal interface IRows
     static abstract int N { get; }
 }
 
-internal struct R1 : IRows { public static int N => 1; }
-internal struct R2 : IRows { public static int N => 2; }
-internal struct R3 : IRows { public static int N => 3; }
-internal struct R4 : IRows { public static int N => 4; }
-internal struct R5 : IRows { public static int N => 5; }
-internal struct R6 : IRows { public static int N => 6; }
+internal struct R1 : IRows
+{
+    public static int N => 1;
+}
+
+internal struct R2 : IRows
+{
+    public static int N => 2;
+}
+
+internal struct R3 : IRows
+{
+    public static int N => 3;
+}
+
+internal struct R4 : IRows
+{
+    public static int N => 4;
+}
+
+internal struct R5 : IRows
+{
+    public static int N => 5;
+}
+
+internal struct R6 : IRows
+{
+    public static int N => 6;
+}
 
 /// <summary>A compile-time switch.</summary>
 internal interface IFlag
@@ -37,8 +60,15 @@ internal interface IFlag
     static abstract bool On { get; }
 }
 
-internal struct Yes : IFlag { public static bool On => true; }
-internal struct No : IFlag { public static bool On => false; }
+internal struct Yes : IFlag
+{
+    public static bool On => true;
+}
+
+internal struct No : IFlag
+{
+    public static bool On => false;
+}
 
 /// <summary>What a micro-tile does with its accumulators: row r of the tile, columns [0, 8) and [8, 16).</summary>
 internal unsafe interface IEpilogue
@@ -50,8 +80,8 @@ internal unsafe interface IEpilogue
 internal unsafe struct Epilogue
 {
     public float Scale;
-    public float ZpScale;   // scale * zero point of an int8 matrix
-    public float* RowSum;   // sum of each A row, at the tile's first row
+    public float ZpScale; // scale * zero point of an int8 matrix
+    public float* RowSum; // sum of each A row, at the tile's first row
 }
 
 /// <summary>c = scale * acc.</summary>
@@ -123,13 +153,24 @@ internal static unsafe class Kernels
         where TP : struct, IFlag
         where TE : struct, IEpilogue
     {
-        var c00 = Vector256<float>.Zero; var c01 = Vector256<float>.Zero;
-        var c10 = Vector256<float>.Zero; var c11 = Vector256<float>.Zero;
-        var c20 = Vector256<float>.Zero; var c21 = Vector256<float>.Zero;
-        var c30 = Vector256<float>.Zero; var c31 = Vector256<float>.Zero;
-        var c40 = Vector256<float>.Zero; var c41 = Vector256<float>.Zero;
-        var c50 = Vector256<float>.Zero; var c51 = Vector256<float>.Zero;
-        var a0 = a; var a1 = a + lda; var a2 = a + 2 * lda; var a3 = a + 3 * lda; var a4 = a + 4 * lda; var a5 = a + 5 * lda;
+        var c00 = Vector256<float>.Zero;
+        var c01 = Vector256<float>.Zero;
+        var c10 = Vector256<float>.Zero;
+        var c11 = Vector256<float>.Zero;
+        var c20 = Vector256<float>.Zero;
+        var c21 = Vector256<float>.Zero;
+        var c30 = Vector256<float>.Zero;
+        var c31 = Vector256<float>.Zero;
+        var c40 = Vector256<float>.Zero;
+        var c41 = Vector256<float>.Zero;
+        var c50 = Vector256<float>.Zero;
+        var c51 = Vector256<float>.Zero;
+        var a0 = a;
+        var a1 = a + lda;
+        var a2 = a + 2 * lda;
+        var a3 = a + 3 * lda;
+        var a4 = a + 4 * lda;
+        var a5 = a + 5 * lda;
 
         var ahead = PrefetchRows * ldb;
         for (var i = 0; i < k; i++)
@@ -143,20 +184,61 @@ internal static unsafe class Kernels
             var b1 = TB.Hi(b);
             b += ldb;
             var x = Vector256.Create(a0[i]);
-            c00 = Fma.MultiplyAdd(x, b0, c00); c01 = Fma.MultiplyAdd(x, b1, c01);
-            if (TR.N > 1) { x = Vector256.Create(a1[i]); c10 = Fma.MultiplyAdd(x, b0, c10); c11 = Fma.MultiplyAdd(x, b1, c11); }
-            if (TR.N > 2) { x = Vector256.Create(a2[i]); c20 = Fma.MultiplyAdd(x, b0, c20); c21 = Fma.MultiplyAdd(x, b1, c21); }
-            if (TR.N > 3) { x = Vector256.Create(a3[i]); c30 = Fma.MultiplyAdd(x, b0, c30); c31 = Fma.MultiplyAdd(x, b1, c31); }
-            if (TR.N > 4) { x = Vector256.Create(a4[i]); c40 = Fma.MultiplyAdd(x, b0, c40); c41 = Fma.MultiplyAdd(x, b1, c41); }
-            if (TR.N > 5) { x = Vector256.Create(a5[i]); c50 = Fma.MultiplyAdd(x, b0, c50); c51 = Fma.MultiplyAdd(x, b1, c51); }
+            c00 = Fma.MultiplyAdd(x, b0, c00);
+            c01 = Fma.MultiplyAdd(x, b1, c01);
+            if (TR.N > 1)
+            {
+                x = Vector256.Create(a1[i]);
+                c10 = Fma.MultiplyAdd(x, b0, c10);
+                c11 = Fma.MultiplyAdd(x, b1, c11);
+            }
+            if (TR.N > 2)
+            {
+                x = Vector256.Create(a2[i]);
+                c20 = Fma.MultiplyAdd(x, b0, c20);
+                c21 = Fma.MultiplyAdd(x, b1, c21);
+            }
+            if (TR.N > 3)
+            {
+                x = Vector256.Create(a3[i]);
+                c30 = Fma.MultiplyAdd(x, b0, c30);
+                c31 = Fma.MultiplyAdd(x, b1, c31);
+            }
+            if (TR.N > 4)
+            {
+                x = Vector256.Create(a4[i]);
+                c40 = Fma.MultiplyAdd(x, b0, c40);
+                c41 = Fma.MultiplyAdd(x, b1, c41);
+            }
+            if (TR.N > 5)
+            {
+                x = Vector256.Create(a5[i]);
+                c50 = Fma.MultiplyAdd(x, b0, c50);
+                c51 = Fma.MultiplyAdd(x, b1, c51);
+            }
         }
 
         TE.Store(e, c, 0, c00, c01);
-        if (TR.N > 1) { TE.Store(e, c + ldc, 1, c10, c11); }
-        if (TR.N > 2) { TE.Store(e, c + 2 * ldc, 2, c20, c21); }
-        if (TR.N > 3) { TE.Store(e, c + 3 * ldc, 3, c30, c31); }
-        if (TR.N > 4) { TE.Store(e, c + 4 * ldc, 4, c40, c41); }
-        if (TR.N > 5) { TE.Store(e, c + 5 * ldc, 5, c50, c51); }
+        if (TR.N > 1)
+        {
+            TE.Store(e, c + ldc, 1, c10, c11);
+        }
+        if (TR.N > 2)
+        {
+            TE.Store(e, c + 2 * ldc, 2, c20, c21);
+        }
+        if (TR.N > 3)
+        {
+            TE.Store(e, c + 3 * ldc, 3, c30, c31);
+        }
+        if (TR.N > 4)
+        {
+            TE.Store(e, c + 4 * ldc, 4, c40, c41);
+        }
+        if (TR.N > 5)
+        {
+            TE.Store(e, c + 5 * ldc, 5, c50, c51);
+        }
     }
 
     public static void Block<TB, TP, TE>(float* a, int lda, byte* b, long ldb, int k, float* c, int ldc, Epilogue* e, int rows)
@@ -166,12 +248,24 @@ internal static unsafe class Kernels
     {
         switch (rows)
         {
-            case 6: Tile<R6, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
-            case 5: Tile<R5, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
-            case 4: Tile<R4, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
-            case 3: Tile<R3, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
-            case 2: Tile<R2, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
-            default: Tile<R1, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e); break;
+            case 6:
+                Tile<R6, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
+            case 5:
+                Tile<R5, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
+            case 4:
+                Tile<R4, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
+            case 3:
+                Tile<R3, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
+            case 2:
+                Tile<R2, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
+            default:
+                Tile<R1, TB, TP, TE>(a, lda, b, ldb, k, c, ldc, e);
+                break;
         }
     }
 
@@ -209,13 +303,24 @@ internal static unsafe class Kernels
         where TB : struct, IPanel
         where TP : struct, IFlag
     {
-        var c00 = Vector256<float>.Zero; var c01 = Vector256<float>.Zero;
-        var c10 = Vector256<float>.Zero; var c11 = Vector256<float>.Zero;
-        var c20 = Vector256<float>.Zero; var c21 = Vector256<float>.Zero;
-        var c30 = Vector256<float>.Zero; var c31 = Vector256<float>.Zero;
-        var c40 = Vector256<float>.Zero; var c41 = Vector256<float>.Zero;
-        var c50 = Vector256<float>.Zero; var c51 = Vector256<float>.Zero;
-        var a0 = a; var a1 = a + lda; var a2 = a + 2 * lda; var a3 = a + 3 * lda; var a4 = a + 4 * lda; var a5 = a + 5 * lda;
+        var c00 = Vector256<float>.Zero;
+        var c01 = Vector256<float>.Zero;
+        var c10 = Vector256<float>.Zero;
+        var c11 = Vector256<float>.Zero;
+        var c20 = Vector256<float>.Zero;
+        var c21 = Vector256<float>.Zero;
+        var c30 = Vector256<float>.Zero;
+        var c31 = Vector256<float>.Zero;
+        var c40 = Vector256<float>.Zero;
+        var c41 = Vector256<float>.Zero;
+        var c50 = Vector256<float>.Zero;
+        var c51 = Vector256<float>.Zero;
+        var a0 = a;
+        var a1 = a + lda;
+        var a2 = a + 2 * lda;
+        var a3 = a + 3 * lda;
+        var a4 = a + 4 * lda;
+        var a5 = a + 5 * lda;
 
         var ahead = PrefetchRows * ldb;
         for (var i = 0; i < k; i++)
@@ -229,21 +334,62 @@ internal static unsafe class Kernels
             var b1 = TB.Hi(b);
             b += ldb;
             var x = Vector256.Create(a0[i]);
-            c00 = Fma.MultiplyAdd(x, b0, c00); c01 = Fma.MultiplyAdd(x, b1, c01);
-            if (TR.N > 1) { x = Vector256.Create(a1[i]); c10 = Fma.MultiplyAdd(x, b0, c10); c11 = Fma.MultiplyAdd(x, b1, c11); }
-            if (TR.N > 2) { x = Vector256.Create(a2[i]); c20 = Fma.MultiplyAdd(x, b0, c20); c21 = Fma.MultiplyAdd(x, b1, c21); }
-            if (TR.N > 3) { x = Vector256.Create(a3[i]); c30 = Fma.MultiplyAdd(x, b0, c30); c31 = Fma.MultiplyAdd(x, b1, c31); }
-            if (TR.N > 4) { x = Vector256.Create(a4[i]); c40 = Fma.MultiplyAdd(x, b0, c40); c41 = Fma.MultiplyAdd(x, b1, c41); }
-            if (TR.N > 5) { x = Vector256.Create(a5[i]); c50 = Fma.MultiplyAdd(x, b0, c50); c51 = Fma.MultiplyAdd(x, b1, c51); }
+            c00 = Fma.MultiplyAdd(x, b0, c00);
+            c01 = Fma.MultiplyAdd(x, b1, c01);
+            if (TR.N > 1)
+            {
+                x = Vector256.Create(a1[i]);
+                c10 = Fma.MultiplyAdd(x, b0, c10);
+                c11 = Fma.MultiplyAdd(x, b1, c11);
+            }
+            if (TR.N > 2)
+            {
+                x = Vector256.Create(a2[i]);
+                c20 = Fma.MultiplyAdd(x, b0, c20);
+                c21 = Fma.MultiplyAdd(x, b1, c21);
+            }
+            if (TR.N > 3)
+            {
+                x = Vector256.Create(a3[i]);
+                c30 = Fma.MultiplyAdd(x, b0, c30);
+                c31 = Fma.MultiplyAdd(x, b1, c31);
+            }
+            if (TR.N > 4)
+            {
+                x = Vector256.Create(a4[i]);
+                c40 = Fma.MultiplyAdd(x, b0, c40);
+                c41 = Fma.MultiplyAdd(x, b1, c41);
+            }
+            if (TR.N > 5)
+            {
+                x = Vector256.Create(a5[i]);
+                c50 = Fma.MultiplyAdd(x, b0, c50);
+                c51 = Fma.MultiplyAdd(x, b1, c51);
+            }
         }
 
         var s = Vector256.Create(scale);
         Store(c, rowTerm, 0, s, c00, c01);
-        if (TR.N > 1) { Store(c + ldc, rowTerm, 1, s, c10, c11); }
-        if (TR.N > 2) { Store(c + 2 * ldc, rowTerm, 2, s, c20, c21); }
-        if (TR.N > 3) { Store(c + 3 * ldc, rowTerm, 3, s, c30, c31); }
-        if (TR.N > 4) { Store(c + 4 * ldc, rowTerm, 4, s, c40, c41); }
-        if (TR.N > 5) { Store(c + 5 * ldc, rowTerm, 5, s, c50, c51); }
+        if (TR.N > 1)
+        {
+            Store(c + ldc, rowTerm, 1, s, c10, c11);
+        }
+        if (TR.N > 2)
+        {
+            Store(c + 2 * ldc, rowTerm, 2, s, c20, c21);
+        }
+        if (TR.N > 3)
+        {
+            Store(c + 3 * ldc, rowTerm, 3, s, c30, c31);
+        }
+        if (TR.N > 4)
+        {
+            Store(c + 4 * ldc, rowTerm, 4, s, c40, c41);
+        }
+        if (TR.N > 5)
+        {
+            Store(c + 5 * ldc, rowTerm, 5, s, c50, c51);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -269,12 +415,24 @@ internal static unsafe class Kernels
     {
         switch (rows)
         {
-            case 6: Tile<R6, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
-            case 5: Tile<R5, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
-            case 4: Tile<R4, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
-            case 3: Tile<R3, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
-            case 2: Tile<R2, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
-            default: Tile<R1, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm); break;
+            case 6:
+                Tile<R6, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
+            case 5:
+                Tile<R5, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
+            case 4:
+                Tile<R4, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
+            case 3:
+                Tile<R3, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
+            case 2:
+                Tile<R2, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
+            default:
+                Tile<R1, TB, TP>(a, lda, b, ldb, k, c, ldc, scale, rowTerm);
+                break;
         }
     }
 

@@ -9,9 +9,14 @@ namespace GemmaCpu;
 [StructLayout(LayoutKind.Explicit, Size = 192)]
 internal struct SpinBarrier
 {
-    [FieldOffset(0)] public int Arrived;
-    [FieldOffset(64)] public int Generation;
-    [FieldOffset(128)] public int Count;
+    [FieldOffset(0)]
+    public int Arrived;
+
+    [FieldOffset(64)]
+    public int Generation;
+
+    [FieldOffset(128)]
+    public int Count;
 
     public static unsafe void Wait(SpinBarrier* b)
     {
@@ -41,10 +46,17 @@ internal unsafe struct Seg
     public float* C;
     public int Ldc;
 
-    public static Seg Of(in QMatrix m, float* c, int ldc) => new()
-    {
-        W = m.Data, K = m.K, N = m.N, Scale = m.Scale, ZpScale = m.Scale * m.ZeroPoint, C = c, Ldc = ldc,
-    };
+    public static Seg Of(in QMatrix m, float* c, int ldc) =>
+        new()
+        {
+            W = m.Data,
+            K = m.K,
+            N = m.N,
+            Scale = m.Scale,
+            ZpScale = m.Scale * m.ZeroPoint,
+            C = c,
+            Ldc = ldc,
+        };
 }
 
 /// <summary>
@@ -54,8 +66,13 @@ internal unsafe struct Seg
 internal unsafe struct Lookahead
 {
     private Seg* _segs;
-    private int _count, _i, _k, _t, _threads;
-    private long _lo, _hi;
+    private int _count,
+        _i,
+        _k,
+        _t,
+        _threads;
+    private long _lo,
+        _hi;
     public int Rows;
 
     public static readonly bool On = Environment.GetEnvironmentVariable("GEMMA_LOOKAHEAD") != "0";
@@ -113,7 +130,8 @@ internal unsafe struct Lookahead
     /// <summary>The column blocks of segs[i] that worker t computes, when the blocks of all segments are split as one list.</summary>
     public static (int From, int To) Share(Seg* segs, int count, int i, int t, int threads)
     {
-        int total = 0, first = 0;
+        int total = 0,
+            first = 0;
         for (var s = 0; s < count; s++)
         {
             total += segs[s].N / 16;
@@ -135,7 +153,9 @@ internal unsafe struct Claimer
     public const int Chunk = 2;
     public static readonly bool Dynamic = Environment.GetEnvironmentVariable("GEMMA_DYNAMIC") == "1";
     private int* _counter;
-    private int _total, _next, _end;
+    private int _total,
+        _next,
+        _end;
 
     public void Init(Job* j, int t, int total)
     {
@@ -180,31 +200,67 @@ internal unsafe struct Claimer
 /// <summary>Everything a region needs, in unmanaged memory so the static work functions can read it.</summary>
 internal unsafe struct Job
 {
-    public int S, Pad, Ld, T; // Pad: keys rounded up to 16; Ld = Pad + 16, the row stride of K^T and scores
+    public int S,
+        Pad,
+        Ld,
+        T; // Pad: keys rounded up to 16; Ld = Pad + 16, the row stride of K^T and scores
     public SpinBarrier* Bar;
-    public float* H, X, RowSum, Q, K, Kt, V, Attn, D, Act, Scores, GateTiles;
-    public Seg Sq, Sk, Sv, So, Sg, Su, Sd, D1, D2;
-    public Seg Next0, Next1, Next2; // the next region's matrices, for Lookahead; consecutive, read as Seg*
+    public float* H,
+        X,
+        RowSum,
+        Q,
+        K,
+        Kt,
+        V,
+        Attn,
+        D,
+        Act,
+        Scores,
+        GateTiles;
+    public Seg Sq,
+        Sk,
+        Sv,
+        So,
+        Sg,
+        Su,
+        Sd,
+        D1,
+        D2;
+    public Seg Next0,
+        Next1,
+        Next2; // the next region's matrices, for Lookahead; consecutive, read as Seg*
     public int NextCount;
-    public float* InNorm, QNorm, KNorm, PostAttn, PreFf, PostFf, NextNorm;
-    public sbyte* Cos, Sin;
-    public float CosScale, SinScale, CosZp, SinZp;
-    public float Eps, AttnScale;
+    public float* InNorm,
+        QNorm,
+        KNorm,
+        PostAttn,
+        PreFf,
+        PostFf,
+        NextNorm;
+    public sbyte* Cos,
+        Sin;
+    public float CosScale,
+        SinScale,
+        CosZp,
+        SinZp;
+    public float Eps,
+        AttnScale;
     public int* Ids;
     public sbyte* Embed;
-    public float EmbedMul, EmbedAdd;
+    public float EmbedMul,
+        EmbedAdd;
     public float* Pool;
     public float InvCount;
-    public sbyte* XQ;   // int8 mode: the quantised A matrix of the next product, row stride Ffn bytes
-    public float* XD;   // its block scales, row stride Ffn / 32
+    public sbyte* XQ; // int8 mode: the quantised A matrix of the next product, row stride Ffn bytes
+    public float* XD; // its block scales, row stride Ffn / 32
     public sbyte* Pack; // per worker: one packed 16-column weight block
-    public float* Acc;  // per worker: one 4 x 16 float accumulator tile
-    public int Region;  // bit of the running region: 1 qkv, 2 o, 4 gate/up, 8 down
-    public short* XS;   // int16 mode: the quantised A matrix, row stride Ffn
+    public float* Acc; // per worker: one 4 x 16 float accumulator tile
+    public int Region; // bit of the running region: 1 qkv, 2 o, 4 gate/up, 8 down
+    public short* XS; // int16 mode: the quantised A matrix, row stride Ffn
     public float* XScale; // its scale per row
     public short* Pack16; // per worker: one block packed as int16 pairs
-    public int* Counter;  // the next unclaimed block of the running region, for Claimer
-    public float* Tmp;    // per worker: Ffn floats of scratch for the TensorPrimitives path
+    public int* Counter; // the next unclaimed block of the running region, for Claimer
+    public float* Tmp; // per worker: Ffn floats of scratch for the TensorPrimitives path
 }
 
 /// <summary>
@@ -262,7 +318,6 @@ internal sealed unsafe class FusedEngine : IDisposable
     /// <summary>Query tiles that share one pass over K and V (GEMMA_ATTN_GROUP).</summary>
     private static readonly int AttnGroup = int.TryParse(Environment.GetEnvironmentVariable("GEMMA_ATTN_GROUP"), out var g) ? g : 4;
 
-
     /// <summary>GEMMA_HOT=1: every layer reuses layer 0's weights, so they stay in cache. Timing experiments only.</summary>
     private static readonly bool Hot = Environment.GetEnvironmentVariable("GEMMA_HOT") == "1";
 
@@ -315,7 +370,32 @@ internal sealed unsafe class FusedEngine : IDisposable
         }
 
         var j = _j;
-        foreach (var p in new[] { j->H, j->X, j->RowSum, j->Q, j->K, j->Kt, j->V, j->Attn, j->D, j->Act, j->Scores, j->GateTiles, (float*)j->Ids, (float*)j->XQ, j->XD, (float*)j->Pack, j->Acc, (float*)j->XS, j->XScale, (float*)j->Pack16, j->Tmp })
+        foreach (
+            var p in new[]
+            {
+                j->H,
+                j->X,
+                j->RowSum,
+                j->Q,
+                j->K,
+                j->Kt,
+                j->V,
+                j->Attn,
+                j->D,
+                j->Act,
+                j->Scores,
+                j->GateTiles,
+                (float*)j->Ids,
+                (float*)j->XQ,
+                j->XD,
+                (float*)j->Pack,
+                j->Acc,
+                (float*)j->XS,
+                j->XScale,
+                (float*)j->Pack16,
+                j->Tmp,
+            }
+        )
         {
             NativeMemory.AlignedFree(p);
         }
@@ -528,7 +608,8 @@ internal sealed unsafe class FusedEngine : IDisposable
         la.Init(&j->Next0, j->NextCount, t, j->T);
         var step = (la.Rows + (t1 - t0) - 1) / Math.Max(1, t1 - t0);
         var scores = j->Scores + t * AttnGroup * 6 * j->Ld;
-        Epilogue qk, pv;
+        Epilogue qk,
+            pv;
         qk.Scale = j->AttnScale;
         pv.Scale = 1f;
         // A group of tiles shares each 16-key block of K^T and each 16-column block of V while it is in L1.
@@ -542,8 +623,17 @@ internal sealed unsafe class FusedEngine : IDisposable
                 for (var tile = g0; tile < g1; tile++)
                 {
                     var (r0, n) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(j->Q + r0 * HeadDim, HeadDim, (byte*)(j->Kt + blk), j->Ld * 4L, HeadDim,
-                        scores + (r0 - first) * j->Ld + blk, j->Ld, &qk, n);
+                    Kernels.Block<FloatPanel, No, Plain>(
+                        j->Q + r0 * HeadDim,
+                        HeadDim,
+                        (byte*)(j->Kt + blk),
+                        j->Ld * 4L,
+                        HeadDim,
+                        scores + (r0 - first) * j->Ld + blk,
+                        j->Ld,
+                        &qk,
+                        n
+                    );
                 }
             }
 
@@ -564,8 +654,17 @@ internal sealed unsafe class FusedEngine : IDisposable
                 for (var tile = g0; tile < g1; tile++)
                 {
                     var (r0, n) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(scores + (r0 - first) * j->Ld, j->Ld, (byte*)(j->V + blk), VLd * 4L, s,
-                        j->Attn + r0 * HeadDim + blk, HeadDim, &pv, n);
+                    Kernels.Block<FloatPanel, No, Plain>(
+                        scores + (r0 - first) * j->Ld,
+                        j->Ld,
+                        (byte*)(j->V + blk),
+                        VLd * 4L,
+                        s,
+                        j->Attn + r0 * HeadDim + blk,
+                        HeadDim,
+                        &pv,
+                        n
+                    );
                 }
             }
 
@@ -618,7 +717,8 @@ internal sealed unsafe class FusedEngine : IDisposable
         la.Init(&j->Next0, j->NextCount, t, j->T);
         var (s0, s1) = Workers.Split(g.N / 16, t, j->T);
         var step = (la.Rows + 2 * tiles * (s1 - s0) - 1) / Math.Max(1, 2 * tiles * (s1 - s0));
-        Epilogue eg, eu;
+        Epilogue eg,
+            eu;
         eg.Scale = g.Scale;
         eg.ZpScale = g.ZpScale;
         eu.Scale = u.Scale;
@@ -829,7 +929,8 @@ internal sealed unsafe class FusedEngine : IDisposable
         var step = (la.Rows + 2 * (b1 - b0) - 1) / Math.Max(1, 2 * (b1 - b0));
         var pack = j->Pack + t * PackBytes;
         var acc = j->Acc + t * 64;
-        Epilogue eg, eu;
+        Epilogue eg,
+            eu;
         eg.Scale = g.Scale;
         eg.ZpScale = g.ZpScale;
         eu.Scale = u.Scale;
@@ -913,7 +1014,8 @@ internal sealed unsafe class FusedEngine : IDisposable
         la.Init(&j->Next0, j->NextCount, t, j->T);
         var step = (la.Rows + 2 * (s1 - s0) - 1) / Math.Max(1, 2 * (s1 - s0));
         var pack = j->Pack16 + t * Ffn * 16;
-        Epilogue eg, eu;
+        Epilogue eg,
+            eu;
         eg.Scale = g.Scale;
         eg.ZpScale = g.ZpScale;
         eu.Scale = u.Scale;

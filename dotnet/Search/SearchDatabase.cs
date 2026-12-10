@@ -164,9 +164,7 @@ internal static class SearchDatabase
 
         if (version is 1 or 2)
         {
-            Console.Error.WriteLine(
-                $"Rebuilding search index schema {version} for schema {SchemaVersion}."
-            );
+            Console.Error.WriteLine($"Rebuilding search index schema {version} for schema {SchemaVersion}.");
             SqliteSchema.Apply(db, "search-v6-rebuild");
         }
 
@@ -187,22 +185,13 @@ internal static class SearchDatabase
         SqliteVectors.Load(db);
         if (version is 3 or 4)
         {
-            SqliteSchema.Apply(
-                db,
-                "search-v5-migrate",
-                ("$model", ModelSpec.Default.Name),
-                ("$dim", ModelSpec.Default.Dim)
-            );
+            SqliteSchema.Apply(db, "search-v5-migrate", ("$model", ModelSpec.Default.Name), ("$dim", ModelSpec.Default.Dim));
         }
 
         // Schema 6 adds chat_prefix: the leading bytes of the stored vectors, so nothing is embedded again.
         if (version is >= 3 and <= 5)
         {
-            Db.Exec(
-                db,
-                "INSERT INTO chat_prefix(id, vec) SELECT id, substr(vec, 1, $bytes) FROM chats ORDER BY id",
-                ("$bytes", ChatPrefix)
-            );
+            Db.Exec(db, "INSERT INTO chat_prefix(id, vec) SELECT id, substr(vec, 1, $bytes) FROM chats ORDER BY id", ("$bytes", ChatPrefix));
             BumpChatStamp(db);
         }
 
@@ -222,9 +211,7 @@ internal static class SearchDatabase
         {
             Db.Exec(db, "VACUUM");
             Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
-            Console.Error.WriteLine(
-                $"Compacted search index after schema {version} migration: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB."
-            );
+            Console.Error.WriteLine($"Compacted search index after schema {version} migration: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB.");
         }
         catch (SqliteException e)
         {
@@ -263,7 +250,9 @@ internal static class SearchDatabase
         if (Setting(db, "model") is { } model)
         {
             Console.Error.WriteLine($"search index was built with model={model} — rebuilding for {spec.Name}");
-            Db.Exec(db, """
+            Db.Exec(
+                db,
+                """
                 INSERT INTO memory_fts(memory_fts) VALUES ('delete-all');
                 DELETE FROM memories;
                 INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
@@ -272,7 +261,8 @@ internal static class SearchDatabase
                 DELETE FROM chat_files;
                 DELETE FROM doc_vec;
                 DELETE FROM settings WHERE key IN ('include_agents', 'sources', 'built_at');
-                """);
+                """
+            );
             BumpChatStamp(db);
         }
 
@@ -292,10 +282,14 @@ internal static class SearchDatabase
     /// </summary>
     public static void BumpChatStamp(SqliteConnection db)
     {
-        Db.Exec(db, """
+        Db.Exec(
+            db,
+            """
             INSERT INTO settings(key, value) VALUES ($key, random() & 9007199254740991)
             ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
-            """, ("$key", ChatStampKey));
+            """,
+            ("$key", ChatStampKey)
+        );
     }
 
     private static long FileBytes(SqliteConnection db)
@@ -306,17 +300,8 @@ internal static class SearchDatabase
     private static long Quantize(SqliteConnection db, string table, string column)
     {
         long converted = 0;
-        using var select = Db.Command(
-            db,
-            $"SELECT rowid, {column} FROM {table} WHERE rowid > $after ORDER BY rowid LIMIT 1024",
-            ("$after", 0L)
-        );
-        using var update = Db.Command(
-            db,
-            $"UPDATE {table} SET {column} = $v WHERE rowid = $id",
-            ("$v", Array.Empty<byte>()),
-            ("$id", 0L)
-        );
+        using var select = Db.Command(db, $"SELECT rowid, {column} FROM {table} WHERE rowid > $after ORDER BY rowid LIMIT 1024", ("$after", 0L));
+        using var update = Db.Command(db, $"UPDATE {table} SET {column} = $v WHERE rowid = $id", ("$v", Array.Empty<byte>()), ("$id", 0L));
         var batch = new List<(long Id, byte[] Vec)>();
         do
         {
@@ -346,8 +331,7 @@ internal static class SearchDatabase
     /// <summary>Whether this database has every table the search needs (an older or foreign file has not).</summary>
     public static bool Ready(SqliteConnection c)
     {
-        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"))
-            == SchemaVersion;
+        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version")) == SchemaVersion;
     }
 
     /// <summary>

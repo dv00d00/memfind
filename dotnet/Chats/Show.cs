@@ -6,14 +6,7 @@ namespace MemFind.Chats;
 /// <summary>Prints the message a hit's <c>path:line</c> anchor points at, with its neighbours.</summary>
 internal static class Show
 {
-    public static int Run(
-        string path,
-        long anchor,
-        int context,
-        bool json,
-        bool includeAgents,
-        Stream stdout
-    )
+    public static int Run(string path, long anchor, int context, bool json, bool includeAgents, Stream stdout)
     {
         if (!File.Exists(path))
         {
@@ -27,9 +20,7 @@ internal static class Show
 
         if (bad)
         {
-            Console.Error.WriteLine(
-                $"line {anchor} of {path} is not an indexed user/assistant message"
-            );
+            Console.Error.WriteLine($"line {anchor} of {path} is not an indexed user/assistant message");
             return 1;
         }
 
@@ -61,59 +52,45 @@ internal static class Show
             }
 
             var message = messages[i];
-            var time = DateTimeOffset.TryParse(message.Ts, out var parsed)
-                ? parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : message.Ts;
-            Console.WriteLine(
-                $"{(message.Anchor ? ">>>" : "---")} {message.Role}  {time}  line {message.Line}"
-            );
+            var time = DateTimeOffset.TryParse(message.Ts, out var parsed) ? parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : message.Ts;
+            Console.WriteLine($"{(message.Anchor ? ">>>" : "---")} {message.Role}  {time}  line {message.Line}");
             Console.WriteLine(message.Text);
         }
 
         return 0;
     }
 
-    private static (bool Found, bool Bad) Scan(
-        string path,
-        bool includeAgents,
-        long anchor,
-        int context,
-        Queue<Shown> before,
-        List<Shown> shown
-    )
+    private static (bool Found, bool Bad) Scan(string path, bool includeAgents, long anchor, int context, Queue<Shown> before, List<Shown> shown)
     {
         using var stream = TranscriptFiles.Open(path);
         var transcript = Transcript.Inspect(path);
         var found = false;
         var bad = false;
-        Jsonl.Read(
-            stream,
-            (line, number) =>
+        Jsonl.Read(stream, (line, number) =>
+        {
+            var isAnchor = number == anchor;
+            if (line.IsEmpty || !transcript.TryRead(line, number, includeAgents, out var message))
             {
-                var isAnchor = number == anchor;
-                if (line.IsEmpty || !transcript.TryRead(line, number, includeAgents, out var message))
-                {
-                    bad = isAnchor;
-                    return !bad;
-                }
-
-                var item = new Shown(message.Role, message.Ts, number, message.Uuid, isAnchor, message.Text);
-                found |= isAnchor;
-                if (found)
-                {
-                    shown.Add(item);
-                    return shown.Count <= context;
-                }
-
-                before.Enqueue(item);
-                if (before.Count > context)
-                {
-                    before.Dequeue();
-                }
-
-                return true;
+                bad = isAnchor;
+                return !bad;
             }
-        );
+
+            var item = new Shown(message.Role, message.Ts, number, message.Uuid, isAnchor, message.Text);
+            found |= isAnchor;
+            if (found)
+            {
+                shown.Add(item);
+                return shown.Count <= context;
+            }
+
+            before.Enqueue(item);
+            if (before.Count > context)
+            {
+                before.Dequeue();
+            }
+
+            return true;
+        });
 
         return (found, bad);
     }

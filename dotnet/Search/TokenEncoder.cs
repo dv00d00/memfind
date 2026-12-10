@@ -16,8 +16,7 @@ internal sealed class TokenEncoder : IDisposable
             {
                 using var stream = File.OpenRead(tokenizerPath);
                 var sentencePiece = SentencePieceTokenizer.Create(stream, true, spec.AddEos);
-                return (text, maxTokens, out charsConsumed) =>
-                    sentencePiece.EncodeToIds(text, maxTokens, out _, out charsConsumed);
+                return (text, maxTokens, out charsConsumed) => sentencePiece.EncodeToIds(text, maxTokens, out _, out charsConsumed);
             },
             false
         );

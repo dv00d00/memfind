@@ -102,17 +102,11 @@ internal static class Index
                 items[i].Vec = embedder.EmbedDocument(text);
                 characters += text.Length;
                 embedded++;
-                if (
-                    embed.Elapsed - reportedAt >= TimeSpan.FromSeconds(10)
-                    || embedded == pending.Count
-                )
+                if (embed.Elapsed - reportedAt >= TimeSpan.FromSeconds(10) || embedded == pending.Count)
                 {
-                    var rate =
-                        (characters - reportedCharacters)
-                        / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
+                    var rate = (characters - reportedCharacters) / Math.Max((embed.Elapsed - reportedAt).TotalSeconds, 0.001);
                     Console.Error.WriteLine(
-                        $"  memories: embedded {embedded} / {pending.Count}, {rate:F0} chars/s "
-                            + $"(average {characters / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
+                        $"  memories: embedded {embedded} / {pending.Count}, {rate:F0} chars/s " + $"(average {characters / Math.Max(embed.Elapsed.TotalSeconds, 0.001):F0})"
                     );
                     reportedAt = embed.Elapsed;
                     reportedCharacters = characters;
@@ -169,10 +163,7 @@ internal static class Index
     }
 
     /// <summary>Old items keyed by (File, TextHash); items missing textHash (old format) never match.</summary>
-    private static Dictionary<(string File, string Hash), IndexItem>? BuildReusable(
-        IndexFile? old,
-        ModelSpec spec
-    )
+    private static Dictionary<(string File, string Hash), IndexItem>? BuildReusable(IndexFile? old, ModelSpec spec)
     {
         if (old is null || old.Model != spec.Name || old.Dim != spec.Dim)
         {
@@ -224,13 +215,7 @@ internal static class Index
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
-    private static List<(IndexItem Item, float Score)>? Rank(
-        SqliteConnection? db,
-        ModelSpec spec,
-        string query,
-        int k,
-        Dictionary<ModelSpec, Task<Embedder>> embedders
-    )
+    private static List<(IndexItem Item, float Score)>? Rank(SqliteConnection? db, ModelSpec spec, string query, int k, Dictionary<ModelSpec, Task<Embedder>> embedders)
     {
         if (db is null || !Ready(db, spec))
         {
@@ -243,16 +228,7 @@ internal static class Index
         return MemoryVectors.Rank(db, spec, vector, k);
     }
 
-    public static int Search(
-        string root,
-        ModelSpec spec,
-        string query,
-        int k,
-        bool json,
-        Dictionary<ModelSpec, Task<Embedder>> embedders,
-        Stream stdout,
-        bool lexical = false
-    )
+    public static int Search(string root, ModelSpec spec, string query, int k, bool json, Dictionary<ModelSpec, Task<Embedder>> embedders, Stream stdout, bool lexical = false)
     {
         var hits = Hits(root, spec, query, k, embedders, lexical);
         if (hits is null)
@@ -264,17 +240,7 @@ internal static class Index
         {
             foreach (var (item, score, legs) in hits)
             {
-                var hit = new MemoryHit(
-                    "memory",
-                    Math.Round(score, 4),
-                    item.File,
-                    item.Line,
-                    item.Timestamp,
-                    item.Theme,
-                    item.Title,
-                    item.Description,
-                    HitLeg.From(legs)
-                );
+                var hit = new MemoryHit("memory", Math.Round(score, 4), item.File, item.Line, item.Timestamp, item.Theme, item.Title, item.Description, HitLeg.From(legs));
                 JsonSerializer.Serialize(stdout, hit, Ctx.Default.MemoryHit);
                 stdout.WriteByte((byte)'\n');
             }
@@ -315,9 +281,7 @@ internal static class Index
         using var transaction = db?.BeginTransaction(deferred: true);
         if (text.Count == 0)
         {
-            return Rank(db, spec, query, k, embedders)
-                ?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null))
-                .ToList();
+            return Rank(db, spec, query, k, embedders)?.Select(h => (h.Item, h.Score, (List<RankFusion.Leg>?)null)).ToList();
         }
 
         var fused = new RankFusion<(string File, int Line, string Hash), IndexItem>();

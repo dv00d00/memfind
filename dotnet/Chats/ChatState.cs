@@ -9,13 +9,4 @@ internal sealed class ChatState
     public List<ChatFileState> Files { get; } = [];
 }
 
-internal sealed record ChatFileState(
-    long Id,
-    string Path,
-    long FileSize,
-    long Length,
-    long Lines,
-    string LastWriteUtc,
-    byte[] PrefixHash,
-    int ItemsCount
-);
+internal sealed record ChatFileState(long Id, string Path, long FileSize, long Length, long Lines, string LastWriteUtc, byte[] PrefixHash, int ItemsCount);

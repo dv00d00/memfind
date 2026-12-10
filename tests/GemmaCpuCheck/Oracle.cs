@@ -1,6 +1,6 @@
+using GemmaCpu;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.Tokenizers;
-using GemmaCpu;
 
 namespace GemmaCpuCheck;
 

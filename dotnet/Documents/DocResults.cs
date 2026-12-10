@@ -21,22 +21,12 @@ internal sealed record DocHit(
     [property: JsonPropertyName("publisher")] string Publisher,
     [property: JsonPropertyName("source_url")] string SourceUrl,
     [property: JsonPropertyName("captured")] string Captured,
-    [property: JsonPropertyName("last_updated")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? LastUpdated,
-    [property: JsonPropertyName("source_page")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? SourcePage,
-    [property: JsonPropertyName("source_file")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? SourceFile,
-    [property: JsonPropertyName("topic")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? Topic,
+    [property: JsonPropertyName("last_updated")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LastUpdated,
+    [property: JsonPropertyName("source_page")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourcePage,
+    [property: JsonPropertyName("source_file")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceFile,
+    [property: JsonPropertyName("topic")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Topic,
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("models")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        List<HitLeg>? Models
+    [property: JsonPropertyName("models")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<HitLeg>? Models
 );
 
 internal sealed record ShownPassage(

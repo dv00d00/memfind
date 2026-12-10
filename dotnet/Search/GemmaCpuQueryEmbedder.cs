@@ -21,11 +21,7 @@ internal sealed class GemmaCpuQueryEmbedder : IQueryEmbedder
     /// <summary>Opens the engine on the model files <see cref="Embedder.Load" /> keeps, and embeds one query so a failure surfaces here.</summary>
     public static GemmaCpuQueryEmbedder Open(ModelSpec spec, int threads)
     {
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind",
-            spec.Name
-        );
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", spec.Name);
         var engine = GemmaCpuEngine.Open(Path.Combine(dir, spec.ModelFile), threads);
         var embedder = new GemmaCpuQueryEmbedder(spec, engine, new TokenEncoder(spec, Path.Combine(dir, spec.TokenizerFile)));
         try

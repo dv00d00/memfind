@@ -57,10 +57,10 @@ internal static unsafe class Tp
         var g = new ReadOnlySpan<float>(gate, n);
         var t = new Span<float>(tmp, n);
         var cs = new Span<float>(c, n);
-        TensorPrimitives.Multiply(g, g, t);                       // x^2
-        TensorPrimitives.Multiply(t, 0.044715f, t);               // (no span * scalar + scalar overload)
-        TensorPrimitives.Add(t, 1f, t);                           // 1 + 0.044715 x^2
-        TensorPrimitives.Multiply(t, g, t);                       // x + 0.044715 x^3
+        TensorPrimitives.Multiply(g, g, t); // x^2
+        TensorPrimitives.Multiply(t, 0.044715f, t); // (no span * scalar + scalar overload)
+        TensorPrimitives.Add(t, 1f, t); // 1 + 0.044715 x^2
+        TensorPrimitives.Multiply(t, g, t); // x + 0.044715 x^3
         TensorPrimitives.Multiply(t, 2f * 0.7978845608028654f, t);
         TensorPrimitives.Sigmoid(t, t);
         TensorPrimitives.Multiply(t, g, t);

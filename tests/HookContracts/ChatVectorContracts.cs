@@ -31,17 +31,16 @@ internal static class ChatVectorContracts
 
         File.AppendAllText(transcript, "\n");
         var appended = Prepare(before);
-        Check(
-            appended.Work.From == before.Length && appended.Items.Single().Line == 3,
-            "append resumes at the last complete UTF-8 boundary"
-        );
+        Check(appended.Work.From == before.Length && appended.Items.Single().Line == 3, "append resumes at the last complete UTF-8 boundary");
         var stamp = SearchDatabase.ChatStamp(db);
         Publish(first, appended);
         Check(stamp is not null && SearchDatabase.ChatStamp(db) == stamp + 1, "a chat write moves the stamp");
         var after = State(first);
         Check(after.Id == before.Id && after.Length == after.FileSize && after.ItemsCount == 2 && Paired(db), "append updates one checkpoint");
-        Check(Stored(db, first, 2) == "résumé" && Stored(db, first, 3) == "unfinished" && Text("résumé") == 1 && Text("unfinished") == 1,
-            "append preserves both anchors and their full text");
+        Check(
+            Stored(db, first, 2) == "résumé" && Stored(db, first, 3) == "unfinished" && Text("résumé") == 1 && Text("unfinished") == 1,
+            "append preserves both anchors and their full text"
+        );
 
         File.WriteAllText(transcript, header + "\n" + Message(new string('r', 200)) + "\n");
         var rewritten = Prepare(after);
@@ -75,26 +74,21 @@ internal static class ChatVectorContracts
         File.AppendAllText(transcript, "\r\n" + Message("following active turn") + "\r\n");
         var bounded = ChatIndex.PrepareFile(scheduled, null, true);
         Check(
-            bounded != null && bounded.Length == Encoding.UTF8.GetByteCount(complete)
-                            && bounded.Work.Size == scheduled.Size && bounded.Items.Single().Text == "résumé",
+            bounded != null && bounded.Length == Encoding.UTF8.GetByteCount(complete) && bounded.Work.Size == scheduled.Size && bounded.Items.Single().Text == "résumé",
             "active growth does not extend or invalidate the scheduled snapshot"
         );
         Publish(first, bounded!);
         var following = Prepare(State(first));
-        Check(
-            following.Items.Select(item => item.Line).SequenceEqual([3L, 4L]),
-            "next run resumes below active snapshot and includes both newly complete lines"
-        );
+        Check(following.Items.Select(item => item.Line).SequenceEqual([3L, 4L]), "next run resumes below active snapshot and includes both newly complete lines");
 
-        ChatIndex.PreparedChatFile Prepare(ChatFileState? previous)
-            => ChatIndex.PrepareFile(ChatIndex.PlanFile(transcript, previous)!, null, true)!;
+        ChatIndex.PreparedChatFile Prepare(ChatFileState? previous) => ChatIndex.PrepareFile(ChatIndex.PlanFile(transcript, previous)!, null, true)!;
 
         ChatFileState State(ModelSpec spec) => ChatIndex.LoadState(store, spec).Files.Single();
 
         int Text(string word) => ChatTextIndex.Search(store, word, 10).Count;
 
-        void Publish(ModelSpec spec, ChatIndex.PreparedChatFile file)
-            => ChatIndex.Publish(db, spec, true, TranscriptSources.Codex, false, [], [file], Vectors(spec, file.Items.Count));
+        void Publish(ModelSpec spec, ChatIndex.PreparedChatFile file) =>
+            ChatIndex.Publish(db, spec, true, TranscriptSources.Codex, false, [], [file], Vectors(spec, file.Items.Count));
     }
 
     private static float[] Vectors(ModelSpec spec, int count)
@@ -108,20 +102,29 @@ internal static class ChatVectorContracts
         return vectors;
     }
 
-    private static string? Stored(SqliteConnection db, ModelSpec spec, long line)
-        => Db.Scalar(db, """
-                         SELECT r.preview FROM chats r
-                         JOIN chat_files f ON f.id = r.file_id
-                         WHERE r.line = $line
-                         """, ("$line", line)) as string;
+    private static string? Stored(SqliteConnection db, ModelSpec spec, long line) =>
+        Db.Scalar(
+            db,
+            """
+            SELECT r.preview FROM chats r
+            JOIN chat_files f ON f.id = r.file_id
+            WHERE r.line = $line
+            """,
+            ("$line", line)
+        ) as string;
 
     /// <summary>Whether chat_prefix holds the leading bytes of every chats vector and nothing else.</summary>
-    private static bool Paired(SqliteConnection db)
-        => Db.Scalar(db, """
-                         SELECT (SELECT count(*) FROM chats) = (SELECT count(*) FROM chat_prefix)
-                            AND NOT EXISTS (SELECT 1 FROM chats r LEFT JOIN chat_prefix p ON p.id = r.id
-                                            WHERE p.vec IS NOT substr(r.vec, 1, $bytes))
-                         """, ("$bytes", SearchDatabase.ChatPrefix)) is 1L;
+    private static bool Paired(SqliteConnection db) =>
+        Db.Scalar(
+            db,
+            """
+            SELECT (SELECT count(*) FROM chats) = (SELECT count(*) FROM chat_prefix)
+               AND NOT EXISTS (SELECT 1 FROM chats r LEFT JOIN chat_prefix p ON p.id = r.id
+                               WHERE p.vec IS NOT substr(r.vec, 1, $bytes))
+            """,
+            ("$bytes", SearchDatabase.ChatPrefix)
+        )
+            is 1L;
 
     private static string Message(string text) =>
         $$$"""{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"{{{text}}}"}]}}""";

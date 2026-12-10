@@ -75,11 +75,21 @@ internal sealed class OnnxNode
         {
             switch (f.Number)
             {
-                case 1: n.Inputs.Add(f.String); break;
-                case 2: n.Outputs.Add(f.String); break;
-                case 3: n.Name = f.String; break;
-                case 4: n.Op = f.String; break;
-                case 7: n.Domain = f.String; break;
+                case 1:
+                    n.Inputs.Add(f.String);
+                    break;
+                case 2:
+                    n.Outputs.Add(f.String);
+                    break;
+                case 3:
+                    n.Name = f.String;
+                    break;
+                case 4:
+                    n.Op = f.String;
+                    break;
+                case 7:
+                    n.Domain = f.String;
+                    break;
                 case 5:
                     string name = "";
                     object? value = null;
@@ -87,10 +97,18 @@ internal sealed class OnnxNode
                     {
                         switch (a.Number)
                         {
-                            case 1: name = a.String; break;
-                            case 2: value = BitConverter.Int32BitsToSingle((int)a.Value); break;
-                            case 3: value = (long)a.Value; break;
-                            case 4: value = a.String; break;
+                            case 1:
+                                name = a.String;
+                                break;
+                            case 2:
+                                value = BitConverter.Int32BitsToSingle((int)a.Value);
+                                break;
+                            case 3:
+                                value = (long)a.Value;
+                                break;
+                            case 4:
+                                value = a.String;
+                                break;
                         }
                     }
 
@@ -103,8 +121,11 @@ internal sealed class OnnxNode
     }
 
     public float FloatAttr(string name) => (float)Attributes[name];
+
     public long IntAttr(string name) => (long)Attributes[name];
+
     public string StringAttr(string name) => (string)Attributes[name];
+
     public override string ToString() => $"{Op} {Name}";
 }
 
@@ -120,7 +141,9 @@ internal sealed class OnnxTensor
     public long Offset;
     public long Length;
 
-    public const int Float = 1, Int8 = 3, Int64 = 7;
+    public const int Float = 1,
+        Int8 = 3,
+        Int64 = 7;
 
     public long Elements => Dims.Aggregate(1L, (a, b) => a * b);
 
@@ -143,30 +166,50 @@ internal sealed class OnnxTensor
                     }
 
                     break;
-                case 2: t.DataType = (int)f.Value; break;
+                case 2:
+                    t.DataType = (int)f.Value;
+                    break;
                 case 4:
-                    t.FloatData = f.WireType == 5
-                        ? [BitConverter.Int32BitsToSingle((int)f.Value)]
-                        : System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(f.Bytes.Span).ToArray();
+                    t.FloatData =
+                        f.WireType == 5
+                            ? [BitConverter.Int32BitsToSingle((int)f.Value)]
+                            : System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(f.Bytes.Span).ToArray();
                     break;
                 case 7:
                     t.Int64Data = f.WireType == 0 ? [(long)f.Value] : Proto.PackedVarints(f.Bytes).Select(v => (long)v).ToArray();
                     break;
-                case 8: t.Name = f.String; break;
-                case 9: t.Raw = f.Bytes.ToArray(); break;
+                case 8:
+                    t.Name = f.String;
+                    break;
+                case 9:
+                    t.Raw = f.Bytes.ToArray();
+                    break;
                 case 13:
-                    string key = "", value = "";
+                    string key = "",
+                        value = "";
                     foreach (var e in Proto.Fields(f.Bytes))
                     {
-                        if (e.Number == 1) { key = e.String; }
-                        else if (e.Number == 2) { value = e.String; }
+                        if (e.Number == 1)
+                        {
+                            key = e.String;
+                        }
+                        else if (e.Number == 2)
+                        {
+                            value = e.String;
+                        }
                     }
 
                     switch (key)
                     {
-                        case "location": t.Location = value; break;
-                        case "offset": t.Offset = long.Parse(value); break;
-                        case "length": t.Length = long.Parse(value); break;
+                        case "location":
+                            t.Location = value;
+                            break;
+                        case "offset":
+                            t.Offset = long.Parse(value);
+                            break;
+                        case "length":
+                            t.Length = long.Parse(value);
+                            break;
                     }
 
                     break;

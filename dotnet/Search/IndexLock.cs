@@ -10,19 +10,10 @@ internal static class IndexLock
         Directory.CreateDirectory(dir);
         try
         {
-            return new FileStream(
-                Path.Combine(dir, "index.lock"),
-                FileMode.OpenOrCreate,
-                FileAccess.ReadWrite,
-                FileShare.None
-            );
+            return new FileStream(Path.Combine(dir, "index.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         // Windows uses sharing/lock violations; Unix preserves EWOULDBLOCK errno.
-        catch (IOException e)
-            when (OperatingSystem.IsWindows()
-                    ? (e.HResult & 0xffff) is 32 or 33
-                    : e.HResult == (OperatingSystem.IsMacOS() ? 35 : 11)
-            )
+        catch (IOException e) when (OperatingSystem.IsWindows() ? (e.HResult & 0xffff) is 32 or 33 : e.HResult == (OperatingSystem.IsMacOS() ? 35 : 11))
         {
             return null;
         }

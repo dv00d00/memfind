@@ -62,8 +62,7 @@ internal sealed class ChatPrefixMatrix
             return matrix.Nearest(MemoryMarshal.Cast<byte, sbyte>(query), take);
         }
 
-        if (stamp is { } changed && Interlocked.Read(ref state.IncompleteStamp) != changed
-            && Interlocked.Exchange(ref state.Reloading, 1) == 0)
+        if (stamp is { } changed && Interlocked.Read(ref state.IncompleteStamp) != changed && Interlocked.Exchange(ref state.Reloading, 1) == 0)
         {
             Console.Error.WriteLine($"chat prefix matrix stale (have {matrix?.Stamp.ToString() ?? "none"}, store {changed}): reloading");
             Task.Run(() => Reload(root, state));
@@ -91,9 +90,7 @@ internal sealed class ChatPrefixMatrix
             }
 
             Volatile.Write(ref state.Matrix, matrix);
-            Console.Error.WriteLine(
-                $"chat prefix matrix: {matrix.Count} rows, {matrix.Bytes / 1048576.0:F1} MiB, stamp {stamp}, loaded in {clock.ElapsedMilliseconds} ms"
-            );
+            Console.Error.WriteLine($"chat prefix matrix: {matrix.Count} rows, {matrix.Bytes / 1048576.0:F1} MiB, stamp {stamp}, loaded in {clock.ElapsedMilliseconds} ms");
         }
         catch (Exception e)
         {

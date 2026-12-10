@@ -1,14 +1,11 @@
-using MemFind.Search;
 using System.Text.RegularExpressions;
+using MemFind.Search;
 
 namespace MemFind.Memories;
 
 internal static class Store
 {
-    private static readonly Regex LinkRe = new(
-        @"\[([^\]]*)\]\((?<prefix>\.\./)?(?<file>[A-Za-z0-9_.\-]+\.md)\)",
-        RegexOptions.Compiled
-    );
+    private static readonly Regex LinkRe = new(@"\[([^\]]*)\]\((?<prefix>\.\./)?(?<file>[A-Za-z0-9_.\-]+\.md)\)", RegexOptions.Compiled);
 
     private static readonly Regex TypeRe = new(@"^\s+type:\s*(?<v>.+?)\s*$", RegexOptions.Compiled);
     public static string DefaultRoot => Paths.Store;
@@ -18,11 +15,7 @@ internal static class Store
         var placement = BuildPlacement(root);
         var docs = new List<MemoryDoc>();
 
-        foreach (
-            var path in Directory
-                .GetFiles(root, "*.md", SearchOption.TopDirectoryOnly)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-        )
+        foreach (var path in Directory.GetFiles(root, "*.md", SearchOption.TopDirectoryOnly).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
             var fileName = Path.GetFileName(path);
             if (string.Equals(fileName, "MEMORY.md", StringComparison.OrdinalIgnoreCase))
@@ -51,17 +44,7 @@ internal static class Store
                 title = Path.GetFileNameWithoutExtension(fileName);
             }
 
-            docs.Add(
-                new MemoryDoc(
-                    fileName,
-                    theme,
-                    title,
-                    description,
-                    hook,
-                    type,
-                    Timestamp: File.GetLastWriteTimeUtc(path)
-                )
-            );
+            docs.Add(new MemoryDoc(fileName, theme, title, description, hook, type, Timestamp: File.GetLastWriteTimeUtc(path)));
         }
 
         if (sources.HasFlag(TranscriptSources.Codex))
@@ -89,13 +72,7 @@ internal static class Store
             }
         }
 
-        foreach (
-            var directory in new[]
-            {
-                "rollout_summaries",
-                Path.Combine("extensions", "ad_hoc", "notes"),
-            }
-        )
+        foreach (var directory in new[] { "rollout_summaries", Path.Combine("extensions", "ad_hoc", "notes") })
         {
             var path = Path.Combine(root, directory);
             if (Directory.Exists(path))
@@ -124,11 +101,7 @@ internal static class Store
 
                 var end = start + 1;
                 var length = lines[start].Length;
-                while (
-                    end < lines.Count
-                    && length + lines[end].Length < 1200
-                    && !lines[end].StartsWith('#')
-                )
+                while (end < lines.Count && length + lines[end].Length < 1200 && !lines[end].StartsWith('#'))
                 {
                     length += lines[end].Length + 1;
                     end++;
@@ -141,16 +114,7 @@ internal static class Store
                 {
                     var position = text.IndexOf(chunk, offset, StringComparison.Ordinal);
                     var line = start + 1 + text.AsSpan(0, position).Count('\n');
-                    yield return new MemoryDoc(
-                        Path.GetFullPath(file),
-                        "codex",
-                        title,
-                        chunk,
-                        "",
-                        "codex",
-                        line,
-                        timestamp
-                    );
+                    yield return new MemoryDoc(Path.GetFullPath(file), "codex", title, chunk, "", "codex", line, timestamp);
                     offset = position + chunk.Length;
                 }
 
@@ -166,9 +130,7 @@ internal static class Store
         var indexDir = Path.Combine(root, "index");
         if (Directory.Exists(indexDir))
         {
-            foreach (
-                var indexFile in Directory.GetFiles(indexDir, "*.md", SearchOption.TopDirectoryOnly)
-            )
+            foreach (var indexFile in Directory.GetFiles(indexDir, "*.md", SearchOption.TopDirectoryOnly))
             {
                 var theme = Path.GetFileNameWithoutExtension(indexFile);
                 Scan(indexFile, theme, "../", map);
@@ -184,12 +146,7 @@ internal static class Store
         return map;
     }
 
-    private static void Scan(
-        string indexPath,
-        string theme,
-        string expectedPrefix,
-        Dictionary<string, Placement> map
-    )
+    private static void Scan(string indexPath, string theme, string expectedPrefix, Dictionary<string, Placement> map)
     {
         foreach (var line in ReadLines(indexPath))
         foreach (Match m in LinkRe.Matches(line))

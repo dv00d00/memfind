@@ -90,9 +90,7 @@ internal sealed unsafe class LlamaEmbedder : IQueryEmbedder
             var commit = Marshal.PtrToStringUTF8((nint)ggml_commit()) ?? "";
             if (!commit.StartsWith(Pinned, StringComparison.Ordinal))
             {
-                throw new InvalidOperationException(
-                    $"llama.cpp commit {commit} is not the pinned {Pinned}; its param structs may differ"
-                );
+                throw new InvalidOperationException($"llama.cpp commit {commit} is not the pinned {Pinned}; its param structs may differ");
             }
 
             llama_log_set(&Log, null);
@@ -100,10 +98,7 @@ internal sealed unsafe class LlamaEmbedder : IQueryEmbedder
 
             // The build ships one CPU backend per instruction set. Load the best one this CPU runs, as
             // ggml_backend_load_all does, without loading the GPU backends.
-            var best = Directory
-                .EnumerateFiles(libraries, "ggml-cpu*.dll")
-                .Select(path => (Path: path, Score: Score(path)))
-                .MaxBy(candidate => candidate.Score);
+            var best = Directory.EnumerateFiles(libraries, "ggml-cpu*.dll").Select(path => (Path: path, Score: Score(path))).MaxBy(candidate => candidate.Score);
             if (best.Score <= 0 || ggml_backend_load(best.Path) == 0)
             {
                 throw new InvalidOperationException($"no ggml CPU backend in {libraries} runs on this CPU");
@@ -118,9 +113,7 @@ internal sealed unsafe class LlamaEmbedder : IQueryEmbedder
         var library = NativeLibrary.Load(path);
         try
         {
-            return NativeLibrary.TryGetExport(library, "ggml_backend_score", out var score)
-                ? ((delegate* unmanaged<int>)score)()
-                : 0;
+            return NativeLibrary.TryGetExport(library, "ggml_backend_score", out var score) ? ((delegate* unmanaged<int>)score)() : 0;
         }
         finally
         {

@@ -31,13 +31,7 @@ internal static class MemoryTextIndex
         }
 
         Db.Exec(c, "INSERT INTO memory_fts(memory_fts) VALUES ('delete-all')");
-        using var fts = Db.Command(
-            c,
-            "INSERT INTO memory_fts(rowid, title, body) VALUES($id, $t, $b)",
-            ("$id", 0L),
-            ("$t", ""),
-            ("$b", "")
-        );
+        using var fts = Db.Command(c, "INSERT INTO memory_fts(rowid, title, body) VALUES($id, $t, $b)", ("$id", 0L), ("$t", ""), ("$b", ""));
         for (var i = 0; i < text.Count; i++)
         {
             fts.Parameters["$id"].Value = ids[i];
@@ -70,11 +64,7 @@ internal static class MemoryTextIndex
     }
 
     /// <summary>BM25 top n memories; empty when there is no full text yet, or it is busy.</summary>
-    public static List<(IndexItem Item, float Score)> Search(
-        string root,
-        string query,
-        int n
-    )
+    public static List<(IndexItem Item, float Score)> Search(string root, string query, int n)
     {
         try
         {
@@ -86,11 +76,7 @@ internal static class MemoryTextIndex
         }
     }
 
-    private static List<(IndexItem Item, float Score)> SearchCore(
-        string root,
-        string query,
-        int n
-    )
+    private static List<(IndexItem Item, float Score)> SearchCore(string root, string query, int n)
     {
         var list = new List<(IndexItem, float)>();
         if (SearchDatabase.Match(query) is not { } match || !SearchDatabase.Exists(root))

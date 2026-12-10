@@ -14,10 +14,18 @@
     <LlamaDir Condition="'$(LlamaDir)' == ''">$(LOCALAPPDATA)\Microsoft\WinGet\Packages\ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe</LlamaDir>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../dotnet/Search/Embedder.cs;../../dotnet/Search/ModelSpec.cs;../../dotnet/Search/IQueryEmbedder.cs;../../dotnet/Search/TokenEncoder.cs;../../dotnet/Search/Llama/LlamaNative.cs;../../dotnet/Search/Llama/LlamaEmbedder.cs" LinkBase="Search" />
+    <Compile
+      Include="../../dotnet/Search/Embedder.cs;../../dotnet/Search/ModelSpec.cs;../../dotnet/Search/IQueryEmbedder.cs;../../dotnet/Search/TokenEncoder.cs;../../dotnet/Search/Llama/LlamaNative.cs;../../dotnet/Search/Llama/LlamaEmbedder.cs"
+      LinkBase="Search"
+    />
     <ProjectReference Include="../../engines/GemmaCpu/GemmaCpu.csproj" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="1.30.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
-    <None Include="$(LlamaDir)\llama.dll;$(LlamaDir)\ggml.dll;$(LlamaDir)\ggml-base.dll;$(LlamaDir)\ggml-cpu-*.dll;$(LlamaDir)\libomp.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+    <None
+      Include="$(LlamaDir)\llama.dll;$(LlamaDir)\ggml.dll;$(LlamaDir)\ggml-base.dll;$(LlamaDir)\ggml-cpu-*.dll;$(LlamaDir)\libomp.dll"
+      CopyToOutputDirectory="PreserveNewest"
+      CopyToPublishDirectory="PreserveNewest"
+      Link="%(Filename)%(Extension)"
+    />
   </ItemGroup>
 </Project>

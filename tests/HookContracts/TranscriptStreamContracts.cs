@@ -46,10 +46,7 @@ internal static class TranscriptStreamContracts
         var resumed = TranscriptIndexing.ParseFile(path, Relative, first.Consumed, first.Lines, null, true);
         Check(resumed.Consumed == complete.Length + tail.Length && resumed.Lines == 1, "checkpoint after append");
         var item = resumed.Items.Single();
-        Check(
-            item.Text == "café" && item.File == Relative && item.Line == 3 && item.Uuid == "session:3",
-            "appended message retains file, line and fallback UUID"
-        );
+        Check(item.Text == "café" && item.File == Relative && item.Line == 3 && item.Uuid == "session:3", "appended message retains file, line and fallback UUID");
     }
 
     private static void ShowContext(string path)
@@ -57,8 +54,8 @@ internal static class TranscriptStreamContracts
         const int boundary = 1 << 22;
         const int maxLineBytes = 1 << 26;
         const string textStart = """
-                                 ","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"
-                                 """;
+            ","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"
+            """;
         var padding = new byte[1 << 16];
         Array.Fill(padding, (byte)' ');
         var repeated = new string('a', 1200);
@@ -72,9 +69,12 @@ internal static class TranscriptStreamContracts
             Pad(stream, padding, boundary - 1 - (int)stream.Position - textStart.Length);
             Write(stream, textStart);
             Write(stream, """é \"quoted\" \\ path\n""" + repeated);
-            Write(stream, """
-                          "},{"type":"input_image","text":"image"},{"type":"input_text","text":"
-                          """);
+            Write(
+                stream,
+                """
+                "},{"type":"input_image","text":"image"},{"type":"input_text","text":"
+                """
+            );
             Write(stream, secondChunk + "\"}]}}\r\n");
             Write(stream, Message("malformed")[..^1] + "\r\n");
             Write(stream, Message("oversized"));
@@ -86,26 +86,23 @@ internal static class TranscriptStreamContracts
         var parsed = TranscriptIndexing.ParseFile(path, Relative, 0, 0, null, true);
         Check(parsed.Consumed == length && parsed.Lines == 6, "complete lines counted through oversized record");
         Check(
-            parsed.Items.Select(item => (item.Line, item.Chunk, item.Text)).SequenceEqual(
-                [(2L, 0, firstChunk), (2L, 1, secondChunk), (5L, 0, "anchor"), (6L, 0, "after")]
-            ),
+            parsed.Items.Select(item => (item.Line, item.Chunk, item.Text)).SequenceEqual([(2L, 0, firstChunk), (2L, 1, secondChunk), (5L, 0, "anchor"), (6L, 0, "after")]),
             "segmented text joins in order and malformed, oversized and image content are skipped"
         );
-        Check(
-            parsed.Items.All(item => item is { File: Relative, Source: "codex", Session: "session", Cwd: "/project" }),
-            "parsed chunks retain transcript metadata"
-        );
+        Check(parsed.Items.All(item => item is { File: Relative, Source: "codex", Session: "session", Cwd: "/project" }), "parsed chunks retain transcript metadata");
 
         using var output = new MemoryStream();
         Check(Show.Run(path, 5, 1, true, true, output) == 0, "show finds anchor after skipped records");
-        var shown = Encoding.UTF8.GetString(output.ToArray())
+        var shown = Encoding
+            .UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(line => JsonSerializer.Deserialize(line, Ctx.Default.Shown)!)
             .ToArray();
         Check(
-            shown.Select(item => (item.Line, item.Anchor, item.Text)).SequenceEqual(
-                [(2L, false, firstChunk + "\n\n" + secondChunk), (5L, true, "anchor"), (6L, false, "after")]
-            ) && shown[1].Uuid == parsed.Items[2].Uuid,
+            shown
+                .Select(item => (item.Line, item.Anchor, item.Text))
+                .SequenceEqual([(2L, false, firstChunk + "\n\n" + secondChunk), (5L, true, "anchor"), (6L, false, "after")])
+                && shown[1].Uuid == parsed.Items[2].Uuid,
             "show retains transcript lines, joined text, anchor UUID and kept neighbours"
         );
     }
@@ -115,17 +112,8 @@ internal static class TranscriptStreamContracts
         var sessions = Path.Combine(store, "sessions");
         Directory.CreateDirectory(sessions);
         var first = Header + "\r\n{bad\r" + Opened("first.md");
-        var contents = first.PadRight((1 << 16) - 1) + "\r\n\n" + Opened("replacement.md")
-            .Replace("replacement.md", "�.md", StringComparison.Ordinal);
-        Encoding[] encodings =
-        [
-            new UTF8Encoding(false),
-            new UTF8Encoding(true),
-            Encoding.Unicode,
-            Encoding.BigEndianUnicode,
-            Encoding.UTF32,
-            new UTF32Encoding(true, true),
-        ];
+        var contents = first.PadRight((1 << 16) - 1) + "\r\n\n" + Opened("replacement.md").Replace("replacement.md", "�.md", StringComparison.Ordinal);
+        Encoding[] encodings = [new UTF8Encoding(false), new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode, Encoding.UTF32, new UTF32Encoding(true, true)];
         for (var i = 0; i < encodings.Length; i++)
         {
             var encoding = encodings[i];
@@ -168,40 +156,44 @@ internal static class TranscriptStreamContracts
         {
             var key = SHA256.HashData(Encoding.UTF8.GetBytes($"codex\0session\0opened\0line/{line}"));
             Check(
-                (long)Db.Scalar(
-                    db,
-                    """
-                    SELECT count(*) FROM events e JOIN hits h ON h.event_id = e.id
-                    JOIN sources s ON s.id = h.source_id
-                    WHERE e.event_key = $key AND e.provider = 'codex' AND e.session = 'session'
-                          AND e.turn = 'turn' AND e.action = 'opened' AND s.file = $file
-                    """,
-                    ("$key", key[..16]),
-                    ("$file", file)
-                )! == 1,
+                (long)
+                    Db.Scalar(
+                        db,
+                        """
+                        SELECT count(*) FROM events e JOIN hits h ON h.event_id = e.id
+                        JOIN sources s ON s.id = h.source_id
+                        WHERE e.event_key = $key AND e.provider = 'codex' AND e.session = 'session'
+                              AND e.turn = 'turn' AND e.action = 'opened' AND s.file = $file
+                        """,
+                        ("$key", key[..16]),
+                        ("$file", file)
+                    )! == 1,
                 "backfill preserves receipt line identity and content"
             );
         }
 
-        string Opened(string file) => JsonSerializer.Serialize(new
-        {
-            type = "event_msg",
-            timestamp = "2026-10-22T12:00:00Z",
-            payload = new
-            {
-                type = "item_completed",
-                turn_id = "turn",
-                item = new
+        string Opened(string file) =>
+            JsonSerializer.Serialize(
+                new
                 {
-                    type = "CommandExecution",
-                    status = "completed",
-                    command = new[] { "sh", "-c", $"cat '{file}'" },
-                    cwd = store,
-                    exit_code = 0,
-                    aggregated_output = "recorded output",
-                },
-            },
-        });
+                    type = "event_msg",
+                    timestamp = "2026-10-22T12:00:00Z",
+                    payload = new
+                    {
+                        type = "item_completed",
+                        turn_id = "turn",
+                        item = new
+                        {
+                            type = "CommandExecution",
+                            status = "completed",
+                            command = new[] { "sh", "-c", $"cat '{file}'" },
+                            cwd = store,
+                            exit_code = 0,
+                            aggregated_output = "recorded output",
+                        },
+                    },
+                }
+            );
     }
 
     private static string Message(string text)

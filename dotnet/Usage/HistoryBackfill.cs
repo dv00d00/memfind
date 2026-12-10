@@ -10,14 +10,7 @@ namespace MemFind.Usage;
 
 internal static class HistoryBackfill
 {
-    public static int Run(
-        string store,
-        string database,
-        TranscriptSources providers,
-        bool includeAgents,
-        bool full = false,
-        TextWriter? report = null
-    )
+    public static int Run(string store, string database, TranscriptSources providers, bool includeAgents, bool full = false, TextWriter? report = null)
     {
         using var log = new HitLog(database);
         var failures = 0;
@@ -29,10 +22,7 @@ internal static class HistoryBackfill
         if (providers.HasFlag(TranscriptSources.Codex))
         {
             var paths = TranscriptFiles.Discover(Paths.CodexSessions, includeAgents);
-            var archived = Path.Combine(
-                Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Paths.CodexSessions))!,
-                "archived_sessions"
-            );
+            var archived = Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Paths.CodexSessions))!, "archived_sessions");
             paths.AddRange(TranscriptFiles.Discover(archived, includeAgents));
             Scan("codex", paths.Distinct(Paths.Comparer));
         }
@@ -64,8 +54,7 @@ internal static class HistoryBackfill
                     rows += hits;
                     duplicates += repeated;
                 }
-                catch (Exception e)
-                    when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
                     failures++;
                     Console.Error.WriteLine($"Unable to read {path}: {e.Message}");
@@ -73,8 +62,7 @@ internal static class HistoryBackfill
             }
 
             (report ?? Console.Out).WriteLine(
-                $"{provider}: {files} transcripts, {inserted} new events, {rows} new hits, "
-                    + $"{duplicates} already seen, {malformed} malformed JSON lines"
+                $"{provider}: {files} transcripts, {inserted} new events, {rows} new hits, " + $"{duplicates} already seen, {malformed} malformed JSON lines"
             );
         }
     }
@@ -83,25 +71,13 @@ internal static class HistoryBackfill
     ///     Records one transcript's hits from the turn where the previous read stopped, unless <paramref name="full" />.
     ///     The caller's transaction commits the rows and the new position together.
     /// </summary>
-    private static (long Added, long Hits, long Repeated) Resume(
-        HitLog log,
-        string store,
-        string provider,
-        string path,
-        bool full,
-        Action malformed
-    )
+    private static (long Added, long Hits, long Repeated) Resume(HitLog log, string store, string provider, string path, bool full, Action malformed)
     {
         var size = new FileInfo(path).Length;
         var compressed = TranscriptFiles.IsCompressed(path);
         long from = 0,
             lines = 0;
-        if (
-            !full
-            && log.Transcript(path) is { } saved
-            && TailHash(path, saved.Length) is { } hash
-            && hash.AsSpan().SequenceEqual(saved.TailHash)
-        )
+        if (!full && log.Transcript(path) is { } saved && TailHash(path, saved.Length) is { } hash && hash.AsSpan().SequenceEqual(saved.TailHash))
         {
             if (saved.FileSize == size)
             {
@@ -113,16 +89,7 @@ internal static class HistoryBackfill
         }
 
         var next = (Length: from, Lines: lines);
-        var counts = ReadFile(
-            log,
-            store,
-            provider,
-            path,
-            malformed,
-            from,
-            lines,
-            compressed ? null : (offset, line) => next = (offset, line)
-        );
+        var counts = ReadFile(log, store, provider, path, malformed, from, lines, compressed ? null : (offset, line) => next = (offset, line));
         if (TailHash(path, next.Length) is { } tail)
         {
             log.SaveTranscript(path, next.Length, next.Lines, size, tail);
@@ -146,43 +113,26 @@ internal static class HistoryBackfill
         long added = 0,
             hits = 0,
             repeated = 0;
-        var input = new HistoryInput(
-            store,
-            (session, turn, key, at, action, results) =>
+        var input = new HistoryInput(store, (session, turn, key, at, action, results) =>
+        {
+            if (results.Count == 0)
             {
-                if (results.Count == 0)
-                {
-                    return;
-                }
-
-                // Inherited family copies retain globally unique tool IDs. Ordinals are local to a session.
-                var scope = key.StartsWith("global:", StringComparison.Ordinal)
-                    ? ""
-                    : session;
-                var bytes = SHA256.HashData(
-                    Encoding.UTF8.GetBytes($"{provider}\0{scope}\0{action}\0{key}")
-                );
-                if (
-                    log.Insert(
-                        new Guid(bytes.AsSpan(0, 16), true),
-                        at,
-                        action,
-                        provider,
-                        session,
-                        turn,
-                        results
-                    )
-                )
-                {
-                    added++;
-                    hits += results.Count;
-                }
-                else
-                {
-                    repeated++;
-                }
+                return;
             }
-        );
+
+            // Inherited family copies retain globally unique tool IDs. Ordinals are local to a session.
+            var scope = key.StartsWith("global:", StringComparison.Ordinal) ? "" : session;
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"{provider}\0{scope}\0{action}\0{key}"));
+            if (log.Insert(new Guid(bytes.AsSpan(0, 16), true), at, action, provider, session, turn, results))
+            {
+                added++;
+                hits += results.Count;
+            }
+            else
+            {
+                repeated++;
+            }
+        });
         Action<JsonElement, long> read;
         Func<bool> started;
         if (provider == "claude")
@@ -241,13 +191,7 @@ internal static class HistoryBackfill
     }
 
     // next receives each line's byte offset in the stream (-1 when unknown) and number, and stops reading on false.
-    private static void ReadRecords(
-        Stream stream,
-        Action<JsonElement, long> read,
-        Action malformed,
-        long fromLine = 0,
-        Func<long, long, bool>? next = null
-    )
+    private static void ReadRecords(Stream stream, Action<JsonElement, long> read, Action malformed, long fromLine = 0, Func<long, long, bool>? next = null)
     {
         var reader = PipeReader.Create(stream, Jsonl.Options);
         try
@@ -258,9 +202,7 @@ internal static class HistoryBackfill
             var utf8Bom = bom.StartsWith(Encoding.UTF8.Preamble);
             reader.AdvanceTo(prefix.GetPosition(utf8Bom ? 3 : 0));
 
-            if (bom.StartsWith(Encoding.Unicode.Preamble)
-                || bom.StartsWith(Encoding.BigEndianUnicode.Preamble)
-                || bom.StartsWith<byte>([0x00, 0x00, 0xfe, 0xff]))
+            if (bom.StartsWith(Encoding.Unicode.Preamble) || bom.StartsWith(Encoding.BigEndianUnicode.Preamble) || bom.StartsWith<byte>([0x00, 0x00, 0xfe, 0xff]))
             {
                 using var text = new StreamReader(reader.AsStream(leaveOpen: true));
                 long number = fromLine;
@@ -272,19 +214,16 @@ internal static class HistoryBackfill
             else
             {
                 var skipped = utf8Bom ? 3 : 0;
-                Jsonl.ReadTextLines(
-                    reader,
-                    (line, number, offset) =>
+                Jsonl.ReadTextLines(reader, (line, number, offset) =>
+                {
+                    if (next?.Invoke(skipped + offset, fromLine + number) == false)
                     {
-                        if (next?.Invoke(skipped + offset, fromLine + number) == false)
-                        {
-                            return false;
-                        }
-
-                        ReadRecord(line, null, fromLine + number);
-                        return true;
+                        return false;
                     }
-                );
+
+                    ReadRecord(line, null, fromLine + number);
+                    return true;
+                });
             }
         }
         finally

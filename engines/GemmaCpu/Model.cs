@@ -23,9 +23,21 @@ internal unsafe struct QTable
 
 internal sealed unsafe class Layer
 {
-    public QMatrix Q, K, V, O, Gate, Up, Down;
-    public float* InputNorm, QNorm, KNorm, PostAttentionNorm, PreFeedForwardNorm, PostFeedForwardNorm;
-    public QTable Cos, Sin;
+    public QMatrix Q,
+        K,
+        V,
+        O,
+        Gate,
+        Up,
+        Down;
+    public float* InputNorm,
+        QNorm,
+        KNorm,
+        PostAttentionNorm,
+        PreFeedForwardNorm,
+        PostFeedForwardNorm;
+    public QTable Cos,
+        Sin;
     public bool Global;
 }
 
@@ -52,7 +64,8 @@ internal sealed unsafe class GemmaModel : IDisposable
     public float EmbedScale;
     public readonly Layer[] Layers = new Layer[LayerCount];
     public float* FinalNorm;
-    public QMatrix Dense1, Dense2;
+    public QMatrix Dense1,
+        Dense2;
     public float Epsilon;
     public float AttentionScale;
     public float PoolClamp;

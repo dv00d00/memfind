@@ -70,7 +70,9 @@ internal static class IndexStats
 
         Console.WriteLine($"store          {store}");
         Console.WriteLine($"memories       {main.Memories} items, {main.MemoryBytes / 1024} KB, model {main.MemoryModel}");
-        Console.WriteLine($"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{SearchDatabase.SchemaVersion}");
+        Console.WriteLine(
+            $"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{SearchDatabase.SchemaVersion}"
+        );
         Console.WriteLine($"               agents {(main.State.IncludeAgents ? "included" : "skipped")}");
         Console.WriteLine($"chat vectors   {main.VecSize / 1048576} MB");
 
@@ -81,14 +83,16 @@ internal static class IndexStats
                 continue;
             }
 
-            Console.WriteLine($"{"memories." + c.Spec.Key,-14} {c.Memories} items, {c.MemoryBytes / 1024} KB, model {c.MemoryModel}");
-            Console.WriteLine($"{"chats." + c.Spec.Key,-14} {c.ChatItems} items from {c.Transcripts} transcripts, {c.VecSize / 1048576} MB vectors");
+            Console.WriteLine($"{"memories." + c.Spec.Key, -14} {c.Memories} items, {c.MemoryBytes / 1024} KB, model {c.MemoryModel}");
+            Console.WriteLine($"{"chats." + c.Spec.Key, -14} {c.ChatItems} items from {c.Transcripts} transcripts, {c.VecSize / 1048576} MB vectors");
         }
 
         Console.WriteLine($"memfind.db     {databaseBytes / 1048576} MB (full text, passages and vectors)");
         foreach (var c in DocIndex.Collections(store, null))
         {
-            Console.WriteLine($"{"docs." + c.Name,-14} {c.Files} files, {c.Passages} passages, models {(c.Models.Count == 0 ? "(none)" : string.Join(',', c.Models))}, {c.Root}");
+            Console.WriteLine(
+                $"{"docs." + c.Name, -14} {c.Files} files, {c.Passages} passages, models {(c.Models.Count == 0 ? "(none)" : string.Join(',', c.Models))}, {c.Root}"
+            );
         }
 
         Console.WriteLine($"threads        {Embedder.Threads} intra-op, {Embedder.Threads} parse, 1 session, batch {Embedder.BatchSize} ({Environment.ProcessorCount} cores)");
@@ -103,14 +107,5 @@ internal static class IndexStats
         return new Counts(spec, bytes, memories, model, state, vecBytes, chatItems, state.Files.Count);
     }
 
-    private sealed record Counts(
-        ModelSpec Spec,
-        long MemoryBytes,
-        int Memories,
-        string MemoryModel,
-        ChatState State,
-        long VecSize,
-        long ChatItems,
-        int Transcripts
-    );
+    private sealed record Counts(ModelSpec Spec, long MemoryBytes, int Memories, string MemoryModel, ChatState State, long VecSize, long ChatItems, int Transcripts);
 }

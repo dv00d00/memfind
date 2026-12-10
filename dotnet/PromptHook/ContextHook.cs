@@ -4,10 +4,10 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using Microsoft.ML.OnnxRuntime;
 using MemFind.Chats;
 using MemFind.Memories;
 using MemFind.Search;
+using Microsoft.ML.OnnxRuntime;
 using Index = MemFind.Memories.Index;
 
 namespace MemFind.PromptHook;
@@ -26,21 +26,10 @@ internal static class ContextHook
         + "chat = main session, agent = subagent transcript whose \"user\" is the brief); chat and agent hits are "
         + "speculative (`memfind show <path:line> -c 3` for context):";
 
-    public static int Run(
-        string store,
-        ModelSpec[] specs,
-        RecencyOptions recency,
-        int k,
-        int budgetMs,
-        Stream stdout,
-        bool lexical = false,
-        bool hostGpu = false
-    )
+    public static int Run(string store, ModelSpec[] specs, RecencyOptions recency, int k, int budgetMs, Stream stdout, bool lexical = false, bool hostGpu = false)
     {
         // The host's timeout starts before the runtime does; charge startup against the budget.
-        var remaining =
-            TimeSpan.FromMilliseconds(budgetMs)
-            - (DateTime.Now - Process.GetCurrentProcess().StartTime);
+        var remaining = TimeSpan.FromMilliseconds(budgetMs) - (DateTime.Now - Process.GetCurrentProcess().StartTime);
         var deadline = Environment.TickCount64 + (long)remaining.TotalMilliseconds;
         Console.SetError(TextWriter.Null);
         var work = Task.Run(() => Context(store, specs, recency, k, lexical, hostGpu, deadline));
@@ -77,15 +66,7 @@ internal static class ContextHook
             || head.TrimStart().StartsWith("[SYSTEM NOTIFICATION", StringComparison.Ordinal);
     }
 
-    private static byte[]? Context(
-        string store,
-        ModelSpec[] specs,
-        RecencyOptions recency,
-        int k,
-        bool lexical,
-        bool hostGpu,
-        long deadline
-    )
+    private static byte[]? Context(string store, ModelSpec[] specs, RecencyOptions recency, int k, bool lexical, bool hostGpu, long deadline)
     {
         // Runs on the work task, so an open stdin is bounded by the caller's deadline.
         string input;
@@ -111,12 +92,7 @@ internal static class ContextHook
             if (
                 host
                 && specs.Length == 1
-                && QueryHost.Context(
-                    specs[0],
-                    hostGpu,
-                    new QueryHost.ContextRequest(input, Path.GetFullPath(store), k, Candidates, lexical, recency),
-                    deadline
-                ) is { } served
+                && QueryHost.Context(specs[0], hostGpu, new QueryHost.ContextRequest(input, Path.GetFullPath(store), k, Candidates, lexical, recency), deadline) is { } served
             )
             {
                 path = "host-context";
@@ -179,13 +155,11 @@ internal static class ContextHook
                 if (Environment.GetEnvironmentVariable("MEMFIND_HOOK_LOG") is { Length: > 0 } log)
                 {
                     var fallback = allowLocalQueries ? "local" : "unavailable";
-                    var models = path == "local"
-                        ? " " + string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))
-                        : "";
-                    File.AppendAllText(
-                        log,
-                        $"{DateTime.Now:O} path={path}{models} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n"
-                    );
+                    var models =
+                        path == "local"
+                            ? " " + string.Join(' ', specs.Select(s => $"{s.Key}={(QueryHost.StartStatus(s) ?? (Embedder.QueryVectors.ContainsKey(s) ? "host" : fallback))}"))
+                            : "";
+                    File.AppendAllText(log, $"{DateTime.Now:O} path={path}{models} ms={(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:0}\n");
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -196,19 +170,13 @@ internal static class ContextHook
     private static string? Query(JsonElement evt)
     {
         var prompt = Get(evt, "prompt");
-        if (
-            Get(evt, "hook_event_name") != "UserPromptSubmit"
-            || HarnessMade(prompt)
-            || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3
-        )
+        if (Get(evt, "hook_event_name") != "UserPromptSubmit" || HarnessMade(prompt) || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3)
         {
             return null;
         }
 
         // Never cut a surrogate pair: the host only accepts well-formed UTF-16.
-        return prompt.Length > 2000
-            ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)]
-            : prompt;
+        return prompt.Length > 2000 ? prompt[..(char.IsHighSurrogate(prompt[1999]) ? 1999 : 2000)] : prompt;
     }
 
     /// <summary>
@@ -234,10 +202,7 @@ internal static class ContextHook
             return [];
         }
 
-        var cache = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind"
-        );
+        var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind");
         if (!Prepared(cache, store, specs))
         {
             return [];
@@ -260,10 +225,7 @@ internal static class ContextHook
             }
 
             var buffer = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(
-                buffer,
-                new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
-            ))
+            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
             {
                 writer.WriteStartObject();
                 writer.WriteStartObject("hookSpecificOutput");
@@ -323,16 +285,9 @@ internal static class ContextHook
         return best;
     }
 
-    internal static double Rank(
-        double score,
-        DateTimeOffset? timestamp,
-        RecencyOptions recency,
-        DateTimeOffset now
-    )
+    internal static double Rank(double score, DateTimeOffset? timestamp, RecencyOptions recency, DateTimeOffset now)
     {
-        var ageDays = timestamp is { } ts
-            ? Math.Max(0, (now - ts).TotalDays)
-            : double.PositiveInfinity;
+        var ageDays = timestamp is { } ts ? Math.Max(0, (now - ts).TotalDays) : double.PositiveInfinity;
         return score + recency.Boost / Math.Sqrt(1 + 3 * ageDays / recency.HalfLifeDays);
     }
 
@@ -384,13 +339,7 @@ internal static class ContextHook
 
             if (
                 (session.Length > 0 && row.Session == session)
-                || (
-                    transcript.Length > 0
-                    && Paths.Comparer.Equals(
-                        Path.GetFullPath(row.Path),
-                        Path.GetFullPath(transcript)
-                    )
-                )
+                || (transcript.Length > 0 && Paths.Comparer.Equals(Path.GetFullPath(row.Path), Path.GetFullPath(transcript)))
                 || !bodies.Add(Collapse(row.Text))
             )
             {
@@ -429,32 +378,16 @@ internal static class ContextHook
         return hits.OrderByDescending(h => h.Score)
             // Single-model chat ranks use one RRF leg, assigned before the relevance gate.
             .Select(
-                (h, i) =>
-                    (
-                        h.Hit,
-                        Similarity: Similarity(h.Score, h.Legs, specs),
-                        Score: timestamp is not null && h.Legs is null
-                            ? 1d / (RankFusion.RrfK + i + 1)
-                            : h.Score
-                    )
+                (h, i) => (h.Hit, Similarity: Similarity(h.Score, h.Legs, specs), Score: timestamp is not null && h.Legs is null ? 1d / (RankFusion.RrfK + i + 1) : h.Score)
             )
             .Where(h => h.Similarity is not null)
-            .OrderByDescending(h =>
-                timestamp is null ? h.Score : Rank(h.Score, timestamp(h.Hit), recency, now)
-            )
+            .OrderByDescending(h => timestamp is null ? h.Score : Rank(h.Score, timestamp(h.Hit), recency, now))
             .Select(h => (h.Hit, h.Similarity!.Value));
     }
 
     private static DateTimeOffset? Timestamp(string ts)
     {
-        return DateTimeOffset.TryParse(
-            ts,
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-            out var parsed
-        )
-            ? parsed
-            : null;
+        return DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed) ? parsed : null;
     }
 
     private static string Collapse(string text)
@@ -466,17 +399,12 @@ internal static class ContextHook
     {
         text = Collapse(text);
         // A lone high surrogate would make the JSON writer throw and drop the whole context.
-        return text.Length > 160
-            ? text[..(char.IsHighSurrogate(text[159]) ? 159 : 160)] + "..."
-            : text;
+        return text.Length > 160 ? text[..(char.IsHighSurrogate(text[159]) ? 159 : 160)] + "..." : text;
     }
 
     private static string Get(JsonElement element, string name)
     {
-        return
-            element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(name, out var value)
-            && value.ValueKind == JsonValueKind.String
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
     }

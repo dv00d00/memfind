@@ -20,8 +20,7 @@ public sealed class GemmaCpuEngine : IDisposable
         _engine = engine;
     }
 
-    public static bool IsSupported =>
-        RuntimeInformation.ProcessArchitecture == Architecture.X64 && Avx2.IsSupported && Fma.IsSupported;
+    public static bool IsSupported => RuntimeInformation.ProcessArchitecture == Architecture.X64 && Avx2.IsSupported && Fma.IsSupported;
 
     public int Dim => GemmaModel.Hidden;
 

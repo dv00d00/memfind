@@ -38,34 +38,85 @@ internal static unsafe class Int16Kernels
     public static void Tile<TR>(short* a, int lda, short* b, int k, float* c, int ldc, Epilogue* e, float* rowScale)
         where TR : struct, IRows
     {
-        var c00 = Vector256<int>.Zero; var c01 = Vector256<int>.Zero;
-        var c10 = Vector256<int>.Zero; var c11 = Vector256<int>.Zero;
-        var c20 = Vector256<int>.Zero; var c21 = Vector256<int>.Zero;
-        var c30 = Vector256<int>.Zero; var c31 = Vector256<int>.Zero;
-        var c40 = Vector256<int>.Zero; var c41 = Vector256<int>.Zero;
-        var c50 = Vector256<int>.Zero; var c51 = Vector256<int>.Zero;
-        var a0 = (int*)a; var a1 = (int*)(a + lda); var a2 = (int*)(a + 2 * lda);
-        var a3 = (int*)(a + 3 * lda); var a4 = (int*)(a + 4 * lda); var a5 = (int*)(a + 5 * lda);
+        var c00 = Vector256<int>.Zero;
+        var c01 = Vector256<int>.Zero;
+        var c10 = Vector256<int>.Zero;
+        var c11 = Vector256<int>.Zero;
+        var c20 = Vector256<int>.Zero;
+        var c21 = Vector256<int>.Zero;
+        var c30 = Vector256<int>.Zero;
+        var c31 = Vector256<int>.Zero;
+        var c40 = Vector256<int>.Zero;
+        var c41 = Vector256<int>.Zero;
+        var c50 = Vector256<int>.Zero;
+        var c51 = Vector256<int>.Zero;
+        var a0 = (int*)a;
+        var a1 = (int*)(a + lda);
+        var a2 = (int*)(a + 2 * lda);
+        var a3 = (int*)(a + 3 * lda);
+        var a4 = (int*)(a + 4 * lda);
+        var a5 = (int*)(a + 5 * lda);
         var pairs = k / 2;
         for (var i = 0; i < pairs; i++, b += 32)
         {
             var b0 = Avx.LoadVector256(b);
             var b1 = Avx.LoadVector256(b + 16);
             var x = Vector256.Create(a0[i]).AsInt16();
-            c00 = Avx2.Add(c00, Avx2.MultiplyAddAdjacent(x, b0)); c01 = Avx2.Add(c01, Avx2.MultiplyAddAdjacent(x, b1));
-            if (TR.N > 1) { x = Vector256.Create(a1[i]).AsInt16(); c10 = Avx2.Add(c10, Avx2.MultiplyAddAdjacent(x, b0)); c11 = Avx2.Add(c11, Avx2.MultiplyAddAdjacent(x, b1)); }
-            if (TR.N > 2) { x = Vector256.Create(a2[i]).AsInt16(); c20 = Avx2.Add(c20, Avx2.MultiplyAddAdjacent(x, b0)); c21 = Avx2.Add(c21, Avx2.MultiplyAddAdjacent(x, b1)); }
-            if (TR.N > 3) { x = Vector256.Create(a3[i]).AsInt16(); c30 = Avx2.Add(c30, Avx2.MultiplyAddAdjacent(x, b0)); c31 = Avx2.Add(c31, Avx2.MultiplyAddAdjacent(x, b1)); }
-            if (TR.N > 4) { x = Vector256.Create(a4[i]).AsInt16(); c40 = Avx2.Add(c40, Avx2.MultiplyAddAdjacent(x, b0)); c41 = Avx2.Add(c41, Avx2.MultiplyAddAdjacent(x, b1)); }
-            if (TR.N > 5) { x = Vector256.Create(a5[i]).AsInt16(); c50 = Avx2.Add(c50, Avx2.MultiplyAddAdjacent(x, b0)); c51 = Avx2.Add(c51, Avx2.MultiplyAddAdjacent(x, b1)); }
+            c00 = Avx2.Add(c00, Avx2.MultiplyAddAdjacent(x, b0));
+            c01 = Avx2.Add(c01, Avx2.MultiplyAddAdjacent(x, b1));
+            if (TR.N > 1)
+            {
+                x = Vector256.Create(a1[i]).AsInt16();
+                c10 = Avx2.Add(c10, Avx2.MultiplyAddAdjacent(x, b0));
+                c11 = Avx2.Add(c11, Avx2.MultiplyAddAdjacent(x, b1));
+            }
+            if (TR.N > 2)
+            {
+                x = Vector256.Create(a2[i]).AsInt16();
+                c20 = Avx2.Add(c20, Avx2.MultiplyAddAdjacent(x, b0));
+                c21 = Avx2.Add(c21, Avx2.MultiplyAddAdjacent(x, b1));
+            }
+            if (TR.N > 3)
+            {
+                x = Vector256.Create(a3[i]).AsInt16();
+                c30 = Avx2.Add(c30, Avx2.MultiplyAddAdjacent(x, b0));
+                c31 = Avx2.Add(c31, Avx2.MultiplyAddAdjacent(x, b1));
+            }
+            if (TR.N > 4)
+            {
+                x = Vector256.Create(a4[i]).AsInt16();
+                c40 = Avx2.Add(c40, Avx2.MultiplyAddAdjacent(x, b0));
+                c41 = Avx2.Add(c41, Avx2.MultiplyAddAdjacent(x, b1));
+            }
+            if (TR.N > 5)
+            {
+                x = Vector256.Create(a5[i]).AsInt16();
+                c50 = Avx2.Add(c50, Avx2.MultiplyAddAdjacent(x, b0));
+                c51 = Avx2.Add(c51, Avx2.MultiplyAddAdjacent(x, b1));
+            }
         }
 
         Store(c, e, rowScale, 0, c00, c01);
-        if (TR.N > 1) { Store(c + ldc, e, rowScale, 1, c10, c11); }
-        if (TR.N > 2) { Store(c + 2 * ldc, e, rowScale, 2, c20, c21); }
-        if (TR.N > 3) { Store(c + 3 * ldc, e, rowScale, 3, c30, c31); }
-        if (TR.N > 4) { Store(c + 4 * ldc, e, rowScale, 4, c40, c41); }
-        if (TR.N > 5) { Store(c + 5 * ldc, e, rowScale, 5, c50, c51); }
+        if (TR.N > 1)
+        {
+            Store(c + ldc, e, rowScale, 1, c10, c11);
+        }
+        if (TR.N > 2)
+        {
+            Store(c + 2 * ldc, e, rowScale, 2, c20, c21);
+        }
+        if (TR.N > 3)
+        {
+            Store(c + 3 * ldc, e, rowScale, 3, c30, c31);
+        }
+        if (TR.N > 4)
+        {
+            Store(c + 4 * ldc, e, rowScale, 4, c40, c41);
+        }
+        if (TR.N > 5)
+        {
+            Store(c + 5 * ldc, e, rowScale, 5, c50, c51);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -84,12 +135,24 @@ internal static unsafe class Int16Kernels
     {
         switch (rows)
         {
-            case 6: Tile<R6>(a, lda, b, k, c, ldc, e, rowScale); break;
-            case 5: Tile<R5>(a, lda, b, k, c, ldc, e, rowScale); break;
-            case 4: Tile<R4>(a, lda, b, k, c, ldc, e, rowScale); break;
-            case 3: Tile<R3>(a, lda, b, k, c, ldc, e, rowScale); break;
-            case 2: Tile<R2>(a, lda, b, k, c, ldc, e, rowScale); break;
-            default: Tile<R1>(a, lda, b, k, c, ldc, e, rowScale); break;
+            case 6:
+                Tile<R6>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
+            case 5:
+                Tile<R5>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
+            case 4:
+                Tile<R4>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
+            case 3:
+                Tile<R3>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
+            case 2:
+                Tile<R2>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
+            default:
+                Tile<R1>(a, lda, b, k, c, ldc, e, rowScale);
+                break;
         }
     }
 

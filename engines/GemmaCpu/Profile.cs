@@ -27,8 +27,7 @@ internal static class Profile
     public static string Report(int calls)
     {
         var total = Ticks.Values.Sum();
-        return string.Join("  ", Ticks.OrderByDescending(kv => kv.Value)
-            .Select(kv => $"{kv.Key} {kv.Value * 1000.0 / Stopwatch.Frequency / calls:F2}"))
+        return string.Join("  ", Ticks.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} {kv.Value * 1000.0 / Stopwatch.Frequency / calls:F2}"))
             + $"  (sum {total * 1000.0 / Stopwatch.Frequency / calls:F2} ms per call)";
     }
 }

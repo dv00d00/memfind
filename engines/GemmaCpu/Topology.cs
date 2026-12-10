@@ -28,7 +28,7 @@ internal static unsafe partial class Topology
             }
 
             var masks = new List<ulong>();
-            for (uint at = 0; at < length;)
+            for (uint at = 0; at < length; )
             {
                 var item = buffer + at;
                 var size = *(uint*)(item + 4);
