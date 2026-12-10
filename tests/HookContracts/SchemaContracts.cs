@@ -10,9 +10,7 @@ internal static class SchemaContracts
     public static void Run(string root)
     {
         var path = Path.Combine(root, "schema-contract.db");
-        using var db = new SqliteConnection(
-            new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()
-        );
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         db.Open();
         Db.Exec(
             db,
@@ -25,17 +23,11 @@ internal static class SchemaContracts
         HitLog.PrepareSchema(db);
         HitLog.PrepareSchema(db);
         if (
-            Db.Scalar(
-                db,
-                "SELECT action FROM events WHERE provider IS NULL AND turn IS NULL AND at_utc_ticks = 17"
-            ) as string
-            != "opened"
+            Db.Scalar(db, "SELECT action FROM events WHERE provider IS NULL AND turn IS NULL AND at_utc_ticks = 17") as string != "opened"
             || Db.Scalar(db, "PRAGMA user_version") is not 2L
         )
         {
-            throw new InvalidDataException(
-                "Upgrading the unversioned hit log lost the observation or version."
-            );
+            throw new InvalidDataException("Upgrading the unversioned hit log lost the observation or version.");
         }
 
         using (var v1 = new SqliteConnection("Data Source=:memory:"))
@@ -69,18 +61,24 @@ internal static class SchemaContracts
         using (var search = new SqliteConnection("Data Source=:memory:"))
         {
             search.Open();
-            Db.Exec(search, """
-                            CREATE TABLE collections(name TEXT PRIMARY KEY, root TEXT NOT NULL, added TEXT NOT NULL);
-                            CREATE TABLE doc_vec(id INTEGER PRIMARY KEY, model TEXT NOT NULL, passage_id INTEGER NOT NULL, v BLOB NOT NULL);
-                            INSERT INTO collections VALUES('existing','/old-root','2026-01-01');
-                            INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0000803F000080BE');
-                            PRAGMA user_version = 2;
-                            """);
+            Db.Exec(
+                search,
+                """
+                CREATE TABLE collections(name TEXT PRIMARY KEY, root TEXT NOT NULL, added TEXT NOT NULL);
+                CREATE TABLE doc_vec(id INTEGER PRIMARY KEY, model TEXT NOT NULL, passage_id INTEGER NOT NULL, v BLOB NOT NULL);
+                INSERT INTO collections VALUES('existing','/old-root','2026-01-01');
+                INSERT INTO doc_vec(model,passage_id,v) VALUES('legacy-model',5,X'0000803F000080BE');
+                PRAGMA user_version = 2;
+                """
+            );
             SearchDatabase.PrepareSchema(search);
-            if (!SearchDatabase.Ready(search) || Db.Scalar(search, "SELECT count(*) FROM doc_vec") is not 0L
-                                              || Db.Scalar(search,"SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
-                                              || Db.Scalar(search,"SELECT sqlite_version()") as string != "3.54.1"
-                                              || Db.Scalar(search,"SELECT vector_version()") as string != "1.2.0")
+            if (
+                !SearchDatabase.Ready(search)
+                || Db.Scalar(search, "SELECT count(*) FROM doc_vec") is not 0L
+                || Db.Scalar(search, "SELECT root FROM collections WHERE name='existing'") as string != "/old-root"
+                || Db.Scalar(search, "SELECT sqlite_version()") as string != "3.55.0"
+                || Db.Scalar(search, "SELECT vector_version()") as string != "1.2.0"
+            )
             {
                 throw new InvalidDataException("v2 upgrade must rebuild derived tables, retain registrations and load the pinned vector runtime.");
             }
@@ -91,73 +89,85 @@ internal static class SchemaContracts
             search.Open();
             // The schema 4 layout as it was released, with one transcript whose full text and vectors disagree
             // (b.jsonl) and rows of another model.
-            Db.Exec(search, """
-                            CREATE TABLE memory_rows(id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL);
-                            CREATE VIRTUAL TABLE memory_fts USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
-                            CREATE TABLE chat_files(path TEXT PRIMARY KEY, length INTEGER NOT NULL, lines INTEGER NOT NULL, last_write TEXT NOT NULL);
-                            CREATE TABLE chat_rows(id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL, chunk INTEGER NOT NULL,
-                                source TEXT NOT NULL, session TEXT NOT NULL, cwd TEXT NOT NULL, role TEXT NOT NULL, ts TEXT NOT NULL,
-                                uuid TEXT NOT NULL, preview TEXT NOT NULL);
-                            CREATE INDEX chat_rows_file ON chat_rows(file);
-                            CREATE VIRTUAL TABLE chat_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
-                            CREATE TABLE collections(name TEXT PRIMARY KEY, root TEXT NOT NULL, added TEXT NOT NULL);
-                            CREATE TABLE doc_files(id INTEGER PRIMARY KEY, collection TEXT NOT NULL, path TEXT NOT NULL, length INTEGER NOT NULL,
-                                last_write TEXT NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL, publisher TEXT NOT NULL,
-                                source_url TEXT NOT NULL, captured TEXT NOT NULL, last_updated TEXT NOT NULL, source_page TEXT NOT NULL,
-                                source_file TEXT NOT NULL, topic TEXT NOT NULL, UNIQUE (collection, path));
-                            CREATE TABLE doc_passages(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, collection TEXT NOT NULL,
-                                line_from INTEGER NOT NULL, line_to INTEGER NOT NULL, heading TEXT NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL);
-                            CREATE INDEX doc_passages_file ON doc_passages(file_id);
-                            CREATE VIRTUAL TABLE doc_fts USING fts5(heading, text, content='doc_passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
-                            CREATE TABLE doc_vec(id INTEGER PRIMARY KEY, model TEXT NOT NULL, passage_id INTEGER NOT NULL, v BLOB NOT NULL, UNIQUE(model, passage_id));
-                            CREATE INDEX doc_vec_passage ON doc_vec(passage_id);
-                            CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                            CREATE TABLE memory_vector_models(model TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, built_at TEXT NOT NULL);
-                            CREATE TABLE memory_vectors(id INTEGER PRIMARY KEY, model TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL,
-                                ts TEXT, theme TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, text_hash TEXT NOT NULL, vec BLOB NOT NULL);
-                            CREATE INDEX memory_vectors_model ON memory_vectors(model);
-                            CREATE INDEX memory_vectors_anchor ON memory_vectors(model, file, line);
-                            CREATE TABLE chat_vector_models(model TEXT PRIMARY KEY, dim INTEGER NOT NULL CHECK (dim > 0),
-                                include_agents INTEGER NOT NULL, sources INTEGER NOT NULL);
-                            CREATE TABLE chat_vector_files(id INTEGER PRIMARY KEY, model TEXT NOT NULL REFERENCES chat_vector_models(model),
-                                path TEXT NOT NULL, file_size INTEGER NOT NULL, length INTEGER NOT NULL, lines INTEGER NOT NULL,
-                                last_write TEXT NOT NULL, prefix_hash BLOB NOT NULL, items_count INTEGER NOT NULL, UNIQUE (model, path));
-                            CREATE TABLE chat_vectors(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES chat_vector_files(id),
-                                line INTEGER NOT NULL, chunk INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '',
-                                cwd TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT '',
-                                uuid TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', vec BLOB NOT NULL, UNIQUE (file_id, line, chunk));
+            Db.Exec(
+                search,
+                """
+                CREATE TABLE memory_rows(id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL);
+                CREATE VIRTUAL TABLE memory_fts USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+                CREATE TABLE chat_files(path TEXT PRIMARY KEY, length INTEGER NOT NULL, lines INTEGER NOT NULL, last_write TEXT NOT NULL);
+                CREATE TABLE chat_rows(id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL, chunk INTEGER NOT NULL,
+                    source TEXT NOT NULL, session TEXT NOT NULL, cwd TEXT NOT NULL, role TEXT NOT NULL, ts TEXT NOT NULL,
+                    uuid TEXT NOT NULL, preview TEXT NOT NULL);
+                CREATE INDEX chat_rows_file ON chat_rows(file);
+                CREATE VIRTUAL TABLE chat_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+                CREATE TABLE collections(name TEXT PRIMARY KEY, root TEXT NOT NULL, added TEXT NOT NULL);
+                CREATE TABLE doc_files(id INTEGER PRIMARY KEY, collection TEXT NOT NULL, path TEXT NOT NULL, length INTEGER NOT NULL,
+                    last_write TEXT NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL, publisher TEXT NOT NULL,
+                    source_url TEXT NOT NULL, captured TEXT NOT NULL, last_updated TEXT NOT NULL, source_page TEXT NOT NULL,
+                    source_file TEXT NOT NULL, topic TEXT NOT NULL, UNIQUE (collection, path));
+                CREATE TABLE doc_passages(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, collection TEXT NOT NULL,
+                    line_from INTEGER NOT NULL, line_to INTEGER NOT NULL, heading TEXT NOT NULL, text TEXT NOT NULL, hash TEXT NOT NULL);
+                CREATE INDEX doc_passages_file ON doc_passages(file_id);
+                CREATE VIRTUAL TABLE doc_fts USING fts5(heading, text, content='doc_passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+                CREATE TABLE doc_vec(id INTEGER PRIMARY KEY, model TEXT NOT NULL, passage_id INTEGER NOT NULL, v BLOB NOT NULL, UNIQUE(model, passage_id));
+                CREATE INDEX doc_vec_passage ON doc_vec(passage_id);
+                CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE memory_vector_models(model TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, built_at TEXT NOT NULL);
+                CREATE TABLE memory_vectors(id INTEGER PRIMARY KEY, model TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL,
+                    ts TEXT, theme TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, text_hash TEXT NOT NULL, vec BLOB NOT NULL);
+                CREATE INDEX memory_vectors_model ON memory_vectors(model);
+                CREATE INDEX memory_vectors_anchor ON memory_vectors(model, file, line);
+                CREATE TABLE chat_vector_models(model TEXT PRIMARY KEY, dim INTEGER NOT NULL CHECK (dim > 0),
+                    include_agents INTEGER NOT NULL, sources INTEGER NOT NULL);
+                CREATE TABLE chat_vector_files(id INTEGER PRIMARY KEY, model TEXT NOT NULL REFERENCES chat_vector_models(model),
+                    path TEXT NOT NULL, file_size INTEGER NOT NULL, length INTEGER NOT NULL, lines INTEGER NOT NULL,
+                    last_write TEXT NOT NULL, prefix_hash BLOB NOT NULL, items_count INTEGER NOT NULL, UNIQUE (model, path));
+                CREATE TABLE chat_vectors(id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES chat_vector_files(id),
+                    line INTEGER NOT NULL, chunk INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '',
+                    cwd TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT '',
+                    uuid TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', vec BLOB NOT NULL, UNIQUE (file_id, line, chunk));
 
-                            INSERT INTO settings VALUES('chats', 'agents=False;sources=1');
-                            INSERT INTO chat_vector_models VALUES($model, $dim, 0, 1), ('other', 4, 1, 3);
-                            INSERT INTO chat_vector_files VALUES(7, $model, 'a.jsonl', 9, 9, 2, 'w', X'01', 2), (8, $model, 'b.jsonl', 9, 9, 2, 'w', X'02', 1),
-                                (9, 'other', 'a.jsonl', 9, 9, 2, 'w', X'03', 1);
-                            INSERT INTO chat_vectors(id, file_id, line, chunk, preview, vec) VALUES(1, 7, 1, 0, 'alpha', $v), (2, 7, 2, 0, 'gamma', $v),
-                                (3, 8, 1, 0, 'beta', $v), (4, 9, 1, 0, 'other', X'01020304');
-                            INSERT INTO chat_rows VALUES(10, 'a.jsonl', 1, 0, '', '', '', '', '', '', 'alpha'), (11, 'a.jsonl', 2, 0, '', '', '', '', '', '', 'gamma'),
-                                (12, 'b.jsonl', 1, 0, '', '', '', '', '', '', 'beta'), (13, 'b.jsonl', 2, 0, '', '', '', '', '', '', 'delta');
-                            INSERT INTO chat_fts(rowid, text) VALUES(10, 'alpha'), (11, 'gamma'), (12, 'beta'), (13, 'delta');
-                            INSERT INTO chat_files VALUES('a.jsonl', 9, 2, 'w'), ('b.jsonl', 9, 2, 'w');
-                            INSERT INTO memory_vector_models VALUES($model, $dim, 'built'), ('other', 4, 'other built');
-                            INSERT INTO memory_vectors VALUES(1, 'other', 'm.md', 0, NULL, '', '', '', 'h', X'01020304'),
-                                (2, $model, 'm.md', 0, NULL, 't', 'title', 'd', 'h', $v);
-                            INSERT INTO memory_rows VALUES(5, 'm.md', 0);
-                            INSERT INTO memory_fts(rowid, title, body) VALUES(5, 'title', 'membody');
-                            INSERT INTO collections VALUES('existing', '/old-root', '2026-01-01');
-                            INSERT INTO doc_vec(model, passage_id, v) VALUES('other', 3, X'01020304'), ($model, 3, $v);
-                            PRAGMA user_version = 4;
-                            """, ("$model", ModelSpec.Gemma.Name), ("$dim", ModelSpec.Gemma.Dim), ("$v", new byte[ModelSpec.Gemma.Dim]));
+                INSERT INTO settings VALUES('chats', 'agents=False;sources=1');
+                INSERT INTO chat_vector_models VALUES($model, $dim, 0, 1), ('other', 4, 1, 3);
+                INSERT INTO chat_vector_files VALUES(7, $model, 'a.jsonl', 9, 9, 2, 'w', X'01', 2), (8, $model, 'b.jsonl', 9, 9, 2, 'w', X'02', 1),
+                    (9, 'other', 'a.jsonl', 9, 9, 2, 'w', X'03', 1);
+                INSERT INTO chat_vectors(id, file_id, line, chunk, preview, vec) VALUES(1, 7, 1, 0, 'alpha', $v), (2, 7, 2, 0, 'gamma', $v),
+                    (3, 8, 1, 0, 'beta', $v), (4, 9, 1, 0, 'other', X'01020304');
+                INSERT INTO chat_rows VALUES(10, 'a.jsonl', 1, 0, '', '', '', '', '', '', 'alpha'), (11, 'a.jsonl', 2, 0, '', '', '', '', '', '', 'gamma'),
+                    (12, 'b.jsonl', 1, 0, '', '', '', '', '', '', 'beta'), (13, 'b.jsonl', 2, 0, '', '', '', '', '', '', 'delta');
+                INSERT INTO chat_fts(rowid, text) VALUES(10, 'alpha'), (11, 'gamma'), (12, 'beta'), (13, 'delta');
+                INSERT INTO chat_files VALUES('a.jsonl', 9, 2, 'w'), ('b.jsonl', 9, 2, 'w');
+                INSERT INTO memory_vector_models VALUES($model, $dim, 'built'), ('other', 4, 'other built');
+                INSERT INTO memory_vectors VALUES(1, 'other', 'm.md', 0, NULL, '', '', '', 'h', X'01020304'),
+                    (2, $model, 'm.md', 0, NULL, 't', 'title', 'd', 'h', $v);
+                INSERT INTO memory_rows VALUES(5, 'm.md', 0);
+                INSERT INTO memory_fts(rowid, title, body) VALUES(5, 'title', 'membody');
+                INSERT INTO collections VALUES('existing', '/old-root', '2026-01-01');
+                INSERT INTO doc_vec(model, passage_id, v) VALUES('other', 3, X'01020304'), ($model, 3, $v);
+                PRAGMA user_version = 4;
+                """,
+                ("$model", ModelSpec.Gemma.Name),
+                ("$dim", ModelSpec.Gemma.Dim),
+                ("$v", new byte[ModelSpec.Gemma.Dim])
+            );
             SearchDatabase.PrepareSchema(search);
             string? Rows(string sql) => Db.Scalar(search, sql)?.ToString();
             var checks = new (string Sql, string Expected)[]
             {
                 ("PRAGMA user_version", "5"),
-                ("SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts_%' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name)",
-                    "chat_files,chat_fts,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"),
-                ("SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings ORDER BY key)",
-                    $"built_at=built,dim={ModelSpec.Gemma.Dim},include_agents=0,model={ModelSpec.Gemma.Name},sources=1"),
+                (
+                    "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts_%' AND name NOT LIKE '!_%' ESCAPE '!' ORDER BY name)",
+                    "chat_files,chat_fts,chats,collections,doc_files,doc_fts,doc_passages,doc_vec,memories,memory_fts,settings"
+                ),
+                (
+                    "SELECT group_concat(key || '=' || value) FROM (SELECT * FROM settings ORDER BY key)",
+                    $"built_at=built,dim={ModelSpec.Gemma.Dim},include_agents=0,model={ModelSpec.Gemma.Name},sources=1"
+                ),
                 ("SELECT group_concat(id || ':' || path) FROM chat_files", "7:a.jsonl"),
-                ("SELECT group_concat(id || ':' || file_id || ':' || preview || ':' || length(vec)) FROM chats",
-                    $"10:7:alpha:{ModelSpec.Gemma.Dim},11:7:gamma:{ModelSpec.Gemma.Dim}"),
+                (
+                    "SELECT group_concat(id || ':' || file_id || ':' || preview || ':' || length(vec)) FROM chats",
+                    $"10:7:alpha:{ModelSpec.Gemma.Dim},11:7:gamma:{ModelSpec.Gemma.Dim}"
+                ),
                 ("SELECT group_concat(rowid) FROM chat_fts WHERE chat_fts MATCH 'alpha OR gamma OR beta OR delta'", "10,11"),
                 ("SELECT group_concat(id || ':' || file || ':' || title || ':' || length(vec)) FROM memories", $"5:m.md:title:{ModelSpec.Gemma.Dim}"),
                 ("SELECT group_concat(rowid) FROM memory_fts WHERE memory_fts MATCH 'membody'", "5"),
@@ -187,10 +197,7 @@ internal static class SchemaContracts
             throw new InvalidOperationException("Accepted an unsupported schema version.");
         }
 
-        if (
-            Db.Scalar(db, "PRAGMA user_version") is not 100L
-            || Db.Scalar(db, "SELECT COUNT(*) FROM events") is not 1L
-        )
+        if (Db.Scalar(db, "PRAGMA user_version") is not 100L || Db.Scalar(db, "SELECT COUNT(*) FROM events") is not 1L)
         {
             throw new InvalidOperationException("Changed a newer database.");
         }

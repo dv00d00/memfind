@@ -57,8 +57,10 @@ static void Check()
 
     // The value range of every weight matrix.
     var all = m.Layers.SelectMany(l => new[] { l.Query, l.Key, l.Value, l.Output, l.Gate, l.Up, l.Down }).Append(m.Dense1).Append(m.Dense2);
-    int lo = 127, hi = -128;
-    long minus128 = 0, total = 0;
+    int lo = 127,
+        hi = -128;
+    long minus128 = 0,
+        total = 0;
     foreach (var w in all)
     {
         foreach (int v in w.Data)
@@ -95,7 +97,7 @@ static void VerifyReference(int count)
     foreach (var (i, (name, ids)) in cases.Index())
     {
         var (cos, abs) = Inputs.Compare(refs[i], shipped.Run(ids));
-        Console.WriteLine($"  {name,-8} tokens {ids.Length,3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
+        Console.WriteLine($"  {name, -8} tokens {ids.Length, 3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
     }
 }
 
@@ -104,13 +106,14 @@ static int Verify(int threads)
     using var e = GemmaCpuEngine.Open(Inputs.OnnxPath, threads);
     Console.WriteLine($"{GemmaCpuEngine.Version}: {threads} threads, GEMMA_PIN {Workers.PinMode}; ORT query session (shipped options)");
     using var shipped = new Oracle(Inputs.OnnxPath, 8, folded: false);
-    double worst = 0, maxAbs = 0;
+    double worst = 0,
+        maxAbs = 0;
     foreach (var (name, ids) in Cases())
     {
         var (cos, abs) = Inputs.Compare(e.Embed(ids), shipped.Run(ids));
         worst = Math.Max(worst, 1 - cos);
         maxAbs = Math.Max(maxAbs, abs);
-        Console.WriteLine($"  {name,-8} tokens {ids.Length,3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
+        Console.WriteLine($"  {name, -8} tokens {ids.Length, 3}: 1-cos {1 - cos:E2} maxabs {abs:E2}");
     }
 
     var pass = worst <= 1e-9;

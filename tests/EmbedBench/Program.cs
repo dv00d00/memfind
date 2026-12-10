@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using EmbedBench;
 using MemFind.Search;
+using MemFind.Search.Llama;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using Microsoft.ML.Tokenizers;
@@ -35,8 +36,11 @@ namespace EmbedBench
     internal sealed class LlamaArm(LlamaEmbedder embedder) : IArm
     {
         public int[] Tokenize(string text) => embedder.Tokenize(text);
+
         public float[] Embed(int[] ids) => embedder.Embed(ids);
+
         public float[] EmbedQuery(string query) => embedder.EmbedQuery(query);
+
         public void Dispose() => embedder.Dispose();
     }
 
@@ -52,6 +56,7 @@ namespace EmbedBench
         }
 
         public float[] EmbedQuery(string query) => embedder.EmbedQuery(query);
+
         public void Dispose() => embedder.Dispose();
     }
 
@@ -65,11 +70,7 @@ namespace EmbedBench
         public FoldedArm(ModelSpec spec, int threads)
         {
             _spec = spec;
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "memfind",
-                spec.Name
-            );
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", spec.Name);
             using var options = new SessionOptions();
             options.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
             options.IntraOpNumThreads = threads;
@@ -116,6 +117,7 @@ namespace EmbedBench
         }
 
         public float[] EmbedQuery(string query) => Embed(Tokenize(_spec.QueryPrefix + query));
+
         public void Dispose() => _session.Dispose();
     }
 
@@ -125,8 +127,7 @@ namespace EmbedBench
         private const int FixedRepeats = 10;
         private static readonly ModelSpec Spec = ModelSpec.Gemma;
 
-        private static string[] Prompts(string path) =>
-            JsonDocument.Parse(File.ReadAllText(path)).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+        private static string[] Prompts(string path) => JsonDocument.Parse(File.ReadAllText(path)).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
 
         private static IArm Open(string kind, int threads, string gguf) =>
             kind switch
@@ -241,9 +242,7 @@ namespace EmbedBench
         }
 
         private static Dictionary<string, double[]> Parse(string path) =>
-            File.ReadAllLines(path)
-                .Select(line => line.Split(' '))
-                .ToDictionary(p => p[0], p => p[1..].Select(double.Parse).ToArray());
+            File.ReadAllLines(path).Select(line => line.Split(' ')).ToDictionary(p => p[0], p => p[1..].Select(double.Parse).ToArray());
 
         private static double Percentile(IEnumerable<double> values, double p)
         {
@@ -261,9 +260,7 @@ namespace EmbedBench
                 foreach (var arm in arms.Skip(round % arms.Length).Concat(arms.Take(round % arms.Length)))
                 {
                     var file = Path.Combine(outDir, $"{arm.Replace(':', '@')}-r{round}.txt");
-                    using var child = Process.Start(
-                        new ProcessStartInfo(Environment.ProcessPath!, ["child", arm, promptsPath, gguf, file])
-                    )!;
+                    using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ["child", arm, promptsPath, gguf, file]))!;
                     child.WaitForExit();
                     if (child.ExitCode != 0)
                     {
@@ -300,8 +297,7 @@ namespace EmbedBench
             foreach (var arm in arms)
             {
                 var all = results[arm];
-                string Range(string key) =>
-                    $"{all.Min(r => r[key][0]):F0}-{all.Max(r => r[key][0]):F0}";
+                string Range(string key) => $"{all.Min(r => r[key][0]):F0}-{all.Max(r => r[key][0]):F0}";
                 report.AppendLine(
                     $"| {arm} | {Range("load_ms")} | {Range("first_ms")} | {Range("private_loaded_mib")} | {Range("private_mib")} | {Range("ws_mib")} | {Range("peak_ws_mib")} |"
                 );
@@ -314,7 +310,9 @@ namespace EmbedBench
 
         private static double Cosine(float[] a, float[] b)
         {
-            double dot = 0, na = 0, nb = 0;
+            double dot = 0,
+                na = 0,
+                nb = 0;
             for (var i = 0; i < a.Length; i++)
             {
                 dot += (double)a[i] * b[i];
@@ -373,9 +371,33 @@ namespace EmbedBench
         {
             var m = LlamaNative.llama_model_default_params();
             var c = LlamaNative.llama_context_default_params();
-            var ok = m is { NGpuLayers: -1, SplitMode: 1, LoadMode: -1, LazyMode: 1, MainGpu: 0, UseExtraBufts: 1, LoadMtp: 0, KvOverrides: 0 }
-                && c is { NCtx: 512, NBatch: 2048, NUbatch: 512, NSeqMax: 1, NOutputsMaxPerSeq: 1, CtxType: 0, RopeScalingType: -1, PoolingType: -1, AttentionType: -1, FlashAttnType: -1 }
-                && c is { YarnExtFactor: -1f, YarnAttnFactor: -1f, YarnBetaFast: -1f, YarnBetaSlow: -1f, YarnOrigCtx: 0, TypeK: 1, TypeV: 1, MoeCacheSize: 0, MoeCacheCpuShare: 0f }
+            var ok =
+                m is { NGpuLayers: -1, SplitMode: 1, LoadMode: -1, LazyMode: 1, MainGpu: 0, UseExtraBufts: 1, LoadMtp: 0, KvOverrides: 0 }
+                && c
+                    is {
+                        NCtx: 512,
+                        NBatch: 2048,
+                        NUbatch: 512,
+                        NSeqMax: 1,
+                        NOutputsMaxPerSeq: 1,
+                        CtxType: 0,
+                        RopeScalingType: -1,
+                        PoolingType: -1,
+                        AttentionType: -1,
+                        FlashAttnType: -1
+                    }
+                && c
+                    is {
+                        YarnExtFactor: -1f,
+                        YarnAttnFactor: -1f,
+                        YarnBetaFast: -1f,
+                        YarnBetaSlow: -1f,
+                        YarnOrigCtx: 0,
+                        TypeK: 1,
+                        TypeV: 1,
+                        MoeCacheSize: 0,
+                        MoeCacheCpuShare: 0f
+                    }
                 && c is { Embeddings: 0, OffloadKqv: 1, NoPerf: 1, OpOffload: 1, SwaFull: 1, KvUnified: 0, Samplers: 0, NSamplers: 0, CtxOther: 0 };
             Console.WriteLine($"struct layout check against b13095 defaults: {(ok ? "ok" : "MISMATCH")}");
         }

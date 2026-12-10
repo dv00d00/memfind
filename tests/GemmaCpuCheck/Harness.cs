@@ -16,8 +16,8 @@ internal sealed class ArmResult
     public long PrivateBytes { get; set; }
     public long WorkingSet { get; set; }
     public long PeakWorkingSet { get; set; }
-    public List<double> Warm { get; set; } = [];     // latency of each synthetic 23-token query right after load
-    public List<long> WarmJit { get; set; } = [];    // methods the JIT had compiled after each of them
+    public List<double> Warm { get; set; } = []; // latency of each synthetic 23-token query right after load
+    public List<long> WarmJit { get; set; } = []; // methods the JIT had compiled after each of them
 }
 
 [JsonSerializable(typeof(ArmResult))]
@@ -36,14 +36,14 @@ internal static class Harness
 
     /// <summary>arm name: how to start it. ENGINE runs this binary (JIT dll or AOT exe), ORT arms run in the AOT exe.</summary>
     public static (string File, string Args, Dictionary<string, string> Env)[] Arms(string dll, string aot) =>
-    [
-        (aot, "arm baseline", new()),
-        ("dotnet", $"\"{dll}\" arm engine-jit", new() { ["GEMMA_PIN"] = "compact" }),
-        (aot, "arm engine-aot", new() { ["GEMMA_PIN"] = "compact" }),
-        (aot, "arm ort-shipped", new()),
-        (aot, "arm ort-folded", new()),
-        (aot, "arm ort-folded-pinned", new()),
-    ];
+        [
+            (aot, "arm baseline", new()),
+            ("dotnet", $"\"{dll}\" arm engine-jit", new() { ["GEMMA_PIN"] = "compact" }),
+            (aot, "arm engine-aot", new() { ["GEMMA_PIN"] = "compact" }),
+            (aot, "arm ort-shipped", new()),
+            (aot, "arm ort-folded", new()),
+            (aot, "arm ort-folded-pinned", new()),
+        ];
 
     public static void Parent(int rounds, string dll, string aot, string outPath)
     {
@@ -75,7 +75,9 @@ internal static class Harness
                 var r = JsonSerializer.Deserialize(line, HarnessJson.Default.ArmResult)!;
                 results.Add(r);
                 var p50 = r.Prompts.Count > 0 ? Bench.Percentile(r.Prompts, 0.5) : 0;
-                Console.WriteLine($"round {round + 1} {r.Arm,-34} {sw.Elapsed.TotalSeconds,5:F1} s  prompts p50 {p50,7:F2} ms  load {r.LoadMs:F0} ms  first {r.FirstMs:F0} ms  private {r.PrivateBytes / 1e6:F0} MB  ws {r.WorkingSet / 1e6:F0} MB");
+                Console.WriteLine(
+                    $"round {round + 1} {r.Arm, -34} {sw.Elapsed.TotalSeconds, 5:F1} s  prompts p50 {p50, 7:F2} ms  load {r.LoadMs:F0} ms  first {r.FirstMs:F0} ms  private {r.PrivateBytes / 1e6:F0} MB  ws {r.WorkingSet / 1e6:F0} MB"
+                );
             }
         }
 
@@ -86,7 +88,7 @@ internal static class Harness
     public static void Report(List<ArmResult> results)
     {
         Console.WriteLine();
-        Console.WriteLine($"{"arm",-34} {"input",-11} {"n",4} {"p50 ms",8} {"p90 ms",8}");
+        Console.WriteLine($"{"arm", -34} {"input", -11} {"n", 4} {"p50 ms", 8} {"p90 ms", 8}");
         foreach (var arm in results.Select(r => r.Arm).Distinct())
         {
             var rs = results.Where(r => r.Arm == arm).ToList();
@@ -96,18 +98,20 @@ internal static class Harness
                 continue;
             }
 
-            Console.WriteLine($"{arm,-34} {"prompts",-11} {prompts.Count,4} {Bench.Percentile(prompts, 0.5),8:F2} {Bench.Percentile(prompts, 0.9),8:F2}");
+            Console.WriteLine($"{arm, -34} {"prompts", -11} {prompts.Count, 4} {Bench.Percentile(prompts, 0.5), 8:F2} {Bench.Percentile(prompts, 0.9), 8:F2}");
             foreach (var n in Inputs.FixedLengths)
             {
                 var xs = rs.SelectMany(r => r.Fixed[n.ToString()]).ToList();
-                Console.WriteLine($"{arm,-34} {n + " tokens",-11} {xs.Count,4} {Bench.Percentile(xs, 0.5),8:F2} {Bench.Percentile(xs, 0.9),8:F2}");
+                Console.WriteLine($"{arm, -34} {n + " tokens", -11} {xs.Count, 4} {Bench.Percentile(xs, 0.5), 8:F2} {Bench.Percentile(xs, 0.9), 8:F2}");
             }
         }
 
         if (results.Any(r => r.Warm.Count > 20))
         {
             Console.WriteLine();
-            Console.WriteLine($"{"arm",-34} {"settled after",14} {"ms spent",9} {"JIT last grew",14} {"q1 ms",7} {"q2-10",7} {"q11-30",7} {"q31-100",8} {"steady",7}   (median over rounds)");
+            Console.WriteLine(
+                $"{"arm", -34} {"settled after", 14} {"ms spent", 9} {"JIT last grew", 14} {"q1 ms", 7} {"q2-10", 7} {"q11-30", 7} {"q31-100", 8} {"steady", 7}   (median over rounds)"
+            );
             foreach (var arm in results.Select(r => r.Arm).Distinct())
             {
                 var rs = results.Where(r => r.Arm == arm && r.Warm.Count > 20).ToList();
@@ -145,17 +149,21 @@ internal static class Harness
 
                 double Seg(int from, int to) => Bench.Percentile(rs.SelectMany(r => r.Warm.Skip(from).Take(to - from)).ToList(), 0.5);
                 var steadyAll = Bench.Percentile(rs.SelectMany(r => r.Warm.Skip(r.Warm.Count - 100)).ToList(), 0.5);
-                Console.WriteLine($"{arm,-34} {Bench.Percentile(settle, 0.5),10:F0} qry {Bench.Percentile(spent, 0.5),9:F0} {Bench.Percentile(jit, 0.5),10:F0} qry {Seg(0, 1),7:F1} {Seg(1, 10),7:F1} {Seg(10, 30),7:F1} {Seg(30, 100),8:F1} {steadyAll,7:F2}");
+                Console.WriteLine(
+                    $"{arm, -34} {Bench.Percentile(settle, 0.5), 10:F0} qry {Bench.Percentile(spent, 0.5), 9:F0} {Bench.Percentile(jit, 0.5), 10:F0} qry {Seg(0, 1), 7:F1} {Seg(1, 10), 7:F1} {Seg(10, 30), 7:F1} {Seg(30, 100), 8:F1} {steadyAll, 7:F2}"
+                );
             }
         }
 
         Console.WriteLine();
-        Console.WriteLine($"{"arm",-34} {"load ms",8} {"first ms",9} {"private MB",11} {"ws MB",7} {"peak ws MB",11}   (median over rounds)");
+        Console.WriteLine($"{"arm", -34} {"load ms", 8} {"first ms", 9} {"private MB", 11} {"ws MB", 7} {"peak ws MB", 11}   (median over rounds)");
         foreach (var arm in results.Select(r => r.Arm).Distinct())
         {
             var rs = results.Where(r => r.Arm == arm).ToList();
             double Med(Func<ArmResult, double> f) => Bench.Percentile(rs.Select(f).ToList(), 0.5);
-            Console.WriteLine($"{arm,-34} {Med(r => r.LoadMs),8:F0} {Med(r => r.FirstMs),9:F0} {Med(r => r.PrivateBytes / 1e6),11:F0} {Med(r => r.WorkingSet / 1e6),7:F0} {Med(r => r.PeakWorkingSet / 1e6),11:F0}");
+            Console.WriteLine(
+                $"{arm, -34} {Med(r => r.LoadMs), 8:F0} {Med(r => r.FirstMs), 9:F0} {Med(r => r.PrivateBytes / 1e6), 11:F0} {Med(r => r.WorkingSet / 1e6), 7:F0} {Med(r => r.PeakWorkingSet / 1e6), 11:F0}"
+            );
         }
     }
 
@@ -171,9 +179,18 @@ internal static class Harness
         {
             // The runtime and the ids alone: what every other arm's memory includes.
             using var me = Process.GetCurrentProcess();
-            Console.WriteLine(JsonSerializer.Serialize(
-                new ArmResult { Arm = arm, PrivateBytes = me.PrivateMemorySize64, WorkingSet = me.WorkingSet64, PeakWorkingSet = me.PeakWorkingSet64 },
-                HarnessJson.Default.ArmResult));
+            Console.WriteLine(
+                JsonSerializer.Serialize(
+                    new ArmResult
+                    {
+                        Arm = arm,
+                        PrivateBytes = me.PrivateMemorySize64,
+                        WorkingSet = me.WorkingSet64,
+                        PeakWorkingSet = me.PeakWorkingSet64,
+                    },
+                    HarnessJson.Default.ArmResult
+                )
+            );
             return;
         }
 

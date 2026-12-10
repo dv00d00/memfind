@@ -18,10 +18,7 @@ internal static class ClaudeMessages
         message = TranscriptMessage.Empty;
         try
         {
-            return reader.Read()
-                && reader.TokenType == JsonTokenType.StartObject
-                && IsUserOrAssistant(reader)
-                && TryRead(ref reader, includeAgents, ref message);
+            return reader.Read() && reader.TokenType == JsonTokenType.StartObject && IsUserOrAssistant(reader) && TryRead(ref reader, includeAgents, ref message);
         }
         catch (JsonException)
         {
@@ -36,8 +33,7 @@ internal static class ClaudeMessages
         {
             if (property.ValueTextEquals("type"u8))
             {
-                return reader.TokenType == JsonTokenType.String
-                    && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
+                return reader.TokenType == JsonTokenType.String && (reader.ValueTextEquals("user"u8) || reader.ValueTextEquals("assistant"u8));
             }
 
             reader.Skip();
@@ -51,8 +47,7 @@ internal static class ClaudeMessages
         List<string>? texts = null;
         while (Transcript.ReadProperty(ref reader, out var property))
         {
-            if (reader.TokenType == JsonTokenType.True
-                && (property.ValueTextEquals("isMeta"u8) || !includeAgents && property.ValueTextEquals("isSidechain"u8)))
+            if (reader.TokenType == JsonTokenType.True && (property.ValueTextEquals("isMeta"u8) || !includeAgents && property.ValueTextEquals("isSidechain"u8)))
             {
                 return false;
             }
@@ -146,11 +141,7 @@ internal static class ClaudeMessages
         return true;
     }
 
-    private static void ReadMessageObject(
-        ref Utf8JsonReader reader,
-        ref TranscriptMessage message,
-        ref List<string>? texts
-    )
+    private static void ReadMessageObject(ref Utf8JsonReader reader, ref TranscriptMessage message, ref List<string>? texts)
     {
         while (Transcript.ReadProperty(ref reader, out var property))
         {
@@ -247,11 +238,7 @@ internal static class ClaudeMessages
         var depth = reader.CurrentDepth;
         while (reader.Read() && reader.CurrentDepth > depth)
         {
-            if (
-                reader.TokenType == JsonTokenType.String
-                && reader.GetString() is { Length: > 0 } value
-                && !string.IsNullOrWhiteSpace(value)
-            )
+            if (reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } value && !string.IsNullOrWhiteSpace(value))
             {
                 (texts ??= []).Add(value);
             }
@@ -269,10 +256,7 @@ internal static class ClaudeMessages
             }
 
             var end = text.IndexOf("</system-reminder>", start, StringComparison.Ordinal);
-            text =
-                end < 0
-                    ? text[..start]
-                    : text[..start] + text[(end + "</system-reminder>".Length)..];
+            text = end < 0 ? text[..start] : text[..start] + text[(end + "</system-reminder>".Length)..];
         }
 
         return text.Trim();

@@ -9,29 +9,15 @@ namespace MemFind.Search;
 internal sealed class Embedder : IQueryEmbedder
 {
     /// <summary>Sequences per Run on the CPU; MEMFIND_BATCH overrides it and GpuBatchSize.</summary>
-    public static readonly int BatchSize =
-        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var batch)
-        && batch > 0
-            ? batch
-            : 64;
+    public static readonly int BatchSize = int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var batch) && batch > 0 ? batch : 64;
 
     /// <summary>
     ///     Sequences per Run on CUDA. Measured on an 8 GB RTX 5060, 512-token passages: EmbeddingGemma 2 int8 ran
     ///     at 16.5 passages/s with 64 per batch (device memory overflows into shared memory) and 69 with 16.
     /// </summary>
-    public static readonly int GpuBatchSize =
-        int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var gpuBatch)
-        && gpuBatch > 0
-            ? gpuBatch
-            : 16;
+    public static readonly int GpuBatchSize = int.TryParse(Environment.GetEnvironmentVariable("MEMFIND_BATCH"), out var gpuBatch) && gpuBatch > 0 ? gpuBatch : 16;
 
-    private static readonly string[] CudaLibraries =
-    [
-        "cudart64_13.dll",
-        "cublas64_13.dll",
-        "cublasLt64_13.dll",
-        "cufft64_12.dll",
-    ];
+    private static readonly string[] CudaLibraries = ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"];
 
     [ThreadStatic]
     private static Dictionary<ModelSpec, float[]>? _queryVectors;
@@ -60,16 +46,13 @@ internal sealed class Embedder : IQueryEmbedder
         _inputNames = wanted.Where(n => session.InputMetadata.ContainsKey(n)).ToArray();
         if (_inputNames.Length == 0)
         {
-            throw new InvalidOperationException(
-                "model exposes none of input_ids/attention_mask/token_type_ids"
-            );
+            throw new InvalidOperationException("model exposes none of input_ids/attention_mask/token_type_ids");
         }
 
         _emptyInputs = session
             .InputMetadata.Where(input => !wanted.Contains(input.Key))
             .Select(input =>
-                input.Value.ElementDataType == TensorElementType.Float
-                && input.Value.Dimensions.Count(d => d < 0) == 1
+                input.Value.ElementDataType == TensorElementType.Float && input.Value.Dimensions.Count(d => d < 0) == 1
                     ? (input.Key, input.Value.Dimensions.Select(d => Math.Max(d, 0)).ToArray())
                     : throw new InvalidOperationException(
                         $"model input {input.Key} ({input.Value.ElementDataType} [{string.Join(',', input.Value.Dimensions)}]) is not supported"
@@ -85,7 +68,11 @@ internal sealed class Embedder : IQueryEmbedder
     internal static bool AllowLocalQueries { get; set; } = true;
 
     /// <summary>Intra-op threads per session and the degree of parallelism used while parsing.</summary>
-    public static int Threads { get; set => field = QueryThreads = Math.Max(1, value); } = Math.Max(1, Environment.ProcessorCount / 2);
+    public static int Threads
+    {
+        get;
+        set => field = QueryThreads = Math.Max(1, value);
+    } = Math.Max(1, Environment.ProcessorCount / 2);
 
     public static int QueryThreads { get; private set; } = 4;
 
@@ -116,15 +103,9 @@ internal sealed class Embedder : IQueryEmbedder
     }
 
     /// <summary>The query vector for <paramref name="spec" />: a precomputed one, else the query session's.</summary>
-    public static float[] QueryVector(
-        Dictionary<ModelSpec, Task<Embedder>> embedders,
-        ModelSpec spec,
-        string query
-    )
+    public static float[] QueryVector(Dictionary<ModelSpec, Task<Embedder>> embedders, ModelSpec spec, string query)
     {
-        return QueryVectors.TryGetValue(spec, out var vector)
-            ? vector
-            : ForQuery(embedders, spec).EmbedQuery(query);
+        return QueryVectors.TryGetValue(spec, out var vector) ? vector : ForQuery(embedders, spec).EmbedQuery(query);
     }
 
     /// <summary>The query session for <paramref name="spec" />: the preloaded one, else loaded now.</summary>
@@ -161,10 +142,7 @@ internal sealed class Embedder : IQueryEmbedder
             throw new InvalidOperationException($"The query host did not supply a vector for {spec.Key}.");
         }
 
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind"
-        );
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind");
 
         var dir = Path.Combine(root, spec.Name);
         Directory.CreateDirectory(dir);
@@ -197,15 +175,7 @@ internal sealed class Embedder : IQueryEmbedder
         }
 
         var model = Path.Combine(dir, spec.ModelFile);
-        return new Embedder(
-            spec,
-            new InferenceSession(model, options),
-            threads,
-            Path.Combine(dir, spec.TokenizerFile)
-        )
-        {
-            _batch = cuda ? GpuBatchSize : BatchSize,
-        };
+        return new Embedder(spec, new InferenceSession(model, options), threads, Path.Combine(dir, spec.TokenizerFile)) { _batch = cuda ? GpuBatchSize : BatchSize };
     }
 
     [DllImport("onnxruntime")]
@@ -236,26 +206,13 @@ internal sealed class Embedder : IQueryEmbedder
         var cudnn = FindDirectory(
             Environment.GetEnvironmentVariable("MEMFIND_CUDNN"),
             "cudnn64_9.dll",
-            [
-                Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "memfind",
-                    "cudnn"
-                ),
-                @"C:\Tools",
-            ]
+            [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", "cudnn"), @"C:\Tools"]
         );
 
-        var cuda = FindDirectory(
-            Environment.GetEnvironmentVariable("MEMFIND_CUDA"),
-            "cudart64_13.dll",
-            [@"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"]
-        );
+        var cuda = FindDirectory(Environment.GetEnvironmentVariable("MEMFIND_CUDA"), "cudart64_13.dll", [@"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"]);
 
         // What onnxruntime_providers_cuda.dll (ORT 1.30, CUDA 13) imports; one missing fails the provider.
-        var missing = CudaLibraries
-            .Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll)))
-            .ToList();
+        var missing = CudaLibraries.Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll))).ToList();
         if (cudnn is null)
         {
             missing.Add("cudnn64_9.dll");
@@ -271,10 +228,7 @@ internal sealed class Embedder : IQueryEmbedder
             return false;
         }
 
-        Environment.SetEnvironmentVariable(
-            "PATH",
-            $"{cudnn};{cuda};{Environment.GetEnvironmentVariable("PATH")}"
-        );
+        Environment.SetEnvironmentVariable("PATH", $"{cudnn};{cuda};{Environment.GetEnvironmentVariable("PATH")}");
 
         try
         {
@@ -285,9 +239,7 @@ internal sealed class Embedder : IQueryEmbedder
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine(
-                $"WARNING: --gpu asked for, but the CUDA provider did not load ({e.GetType().Name}: {e.Message}). Embedding on the CPU."
-            );
+            Console.Error.WriteLine($"WARNING: --gpu asked for, but the CUDA provider did not load ({e.GetType().Name}: {e.Message}). Embedding on the CPU.");
             return false;
         }
     }
@@ -311,10 +263,7 @@ internal sealed class Embedder : IQueryEmbedder
                 continue;
             }
 
-            var hit = Directory
-                .EnumerateFiles(root, marker, SearchOption.AllDirectories)
-                .OrderDescending()
-                .FirstOrDefault();
+            var hit = Directory.EnumerateFiles(root, marker, SearchOption.AllDirectories).OrderDescending().FirstOrDefault();
             if (hit is not null)
             {
                 return Path.GetDirectoryName(hit);
@@ -347,10 +296,7 @@ internal sealed class Embedder : IQueryEmbedder
         using var handler = new HttpClientHandler { AllowAutoRedirect = true };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(20) };
 
-        using var response = http.Send(
-            new HttpRequestMessage(HttpMethod.Get, url),
-            HttpCompletionOption.ResponseHeadersRead
-        );
+        using var response = http.Send(new HttpRequestMessage(HttpMethod.Get, url), HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
 
         var total = response.Content.Headers.ContentLength ?? -1L;
@@ -392,9 +338,7 @@ internal sealed class Embedder : IQueryEmbedder
             if (actual != sha256)
             {
                 File.Delete(tmp);
-                throw new InvalidDataException(
-                    $"{Path.GetFileName(path)} from {url} has SHA-256 {actual}, expected {sha256}"
-                );
+                throw new InvalidDataException($"{Path.GetFileName(path)} from {url} has SHA-256 {actual}, expected {sha256}");
             }
         }
 
@@ -432,12 +376,7 @@ internal sealed class Embedder : IQueryEmbedder
     }
 
     /// <summary>Embeds every token sequence into <paramref name="destination" /> at index * Dim.</summary>
-    public void EmbedMany(
-        IReadOnlyList<int[]> tokens,
-        float[] destination,
-        Action<int, long>? progress = null,
-        IReadOnlyList<int>? characters = null
-    )
+    public void EmbedMany(IReadOnlyList<int[]> tokens, float[] destination, Action<int, long>? progress = null, IReadOnlyList<int>? characters = null)
     {
         var order = new int[tokens.Count];
         for (var i = 0; i < order.Length; i++)
@@ -480,14 +419,7 @@ internal sealed class Embedder : IQueryEmbedder
         }
     }
 
-    private void RunBatch(
-        InferenceSession session,
-        IReadOnlyList<int[]> batch,
-        int offset,
-        int count,
-        float[] destination,
-        int destinationIndex
-    )
+    private void RunBatch(InferenceSession session, IReadOnlyList<int[]> batch, int offset, int count, float[] destination, int destinationIndex)
     {
         var maxLen = 1;
         for (var i = 0; i < count; i++)
@@ -534,12 +466,7 @@ internal sealed class Embedder : IQueryEmbedder
 
         foreach (var (name, empty) in _emptyInputs)
         {
-            inputs.Add(
-                NamedOnnxValue.CreateFromTensor(
-                    name,
-                    new DenseTensor<float>(Array.Empty<float>(), empty)
-                )
-            );
+            inputs.Add(NamedOnnxValue.CreateFromTensor(name, new DenseTensor<float>(Array.Empty<float>(), empty)));
         }
 
         using var results = session.Run(inputs, new[] { _outputName });

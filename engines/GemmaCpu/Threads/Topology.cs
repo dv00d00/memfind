@@ -4,6 +4,20 @@ using System.Runtime.InteropServices;
 
 namespace GemmaCpu.Threads;
 
+/// imports
+internal static partial class Topology
+{
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetLogicalProcessorInformationEx(int relation, byte[]? buffer, ref uint length);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint GetCurrentThread();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nuint SetThreadAffinityMask(nint thread, nuint mask);
+}
+
 /// <summary>Physical cores and L3 domains from GetLogicalProcessorInformationEx, and thread pinning.</summary>
 internal static partial class Topology
 {
@@ -27,19 +41,24 @@ internal static partial class Topology
         }
 
         var masks = new List<ulong>();
-        for (var at = 0; at < length;)
+        for (var at = 0; at < length; )
         {
             var item = buffer.AsSpan(at);
-            var size = BinaryPrimitives.ReadInt32LittleEndian(item[4..]);
+            var sizeField = item[4..];
+            var size = BinaryPrimitives.ReadInt32LittleEndian(sizeField);
             if (relation == RelationProcessorCore)
             {
                 // PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[] at +24.
-                masks.Add(BinaryPrimitives.ReadUInt64LittleEndian(item[(8 + 24)..]));
+                var groupMask = item[(8 + 24)..];
+                var mask = BinaryPrimitives.ReadUInt64LittleEndian(groupMask);
+                masks.Add(mask);
             }
             else if (item[8] == level)
             {
                 // CACHE_RELATIONSHIP: Level, Associativity, LineSize, CacheSize, Type, Reserved[18], GroupCount, GroupMask at +32.
-                masks.Add(BinaryPrimitives.ReadUInt64LittleEndian(item[(8 + 32)..]));
+                var groupMask = item[(8 + 32)..];
+                var mask = BinaryPrimitives.ReadUInt64LittleEndian(groupMask);
+                masks.Add(mask);
             }
 
             at += size;
@@ -56,7 +75,7 @@ internal static partial class Topology
     {
         var cores = Cores();
         var l3 = L3();
-        var byDomain = l3.Select(d => cores.Where(c => (c & d) != 0).Select(c => BitOperations.TrailingZeroCount(c)).ToList()).ToList();
+        var byDomain = l3.Select(d => cores.Where(c => (c & d) != 0).Select(BitOperations.TrailingZeroCount).ToList()).ToList();
         var order = new List<int>();
         if (mode == "spread")
         {
@@ -71,11 +90,13 @@ internal static partial class Topology
         else if (mode == "compact1")
         {
             // The last L3 domain first: Windows puts more of its own background work on the first cores.
-            order.AddRange(Enumerable.Reverse(byDomain).SelectMany(d => d));
+            var lastDomainFirst = Enumerable.Reverse(byDomain).SelectMany(d => d);
+            order.AddRange(lastDomainFirst);
         }
         else
         {
-            order.AddRange(byDomain.SelectMany(d => d));
+            var firstDomainFirst = byDomain.SelectMany(d => d);
+            order.AddRange(firstDomainFirst);
         }
 
         return order.Take(n).ToArray();
@@ -84,21 +105,14 @@ internal static partial class Topology
     /// <summary>Pins the calling thread to one logical processor; returns its previous affinity mask, 0 on failure.</summary>
     public static nuint Pin(int logical)
     {
-        return SetThreadAffinityMask(GetCurrentThread(), (nuint)(1UL << logical));
+        var thread = GetCurrentThread();
+        var mask = (nuint)(1UL << logical);
+        return SetThreadAffinityMask(thread, mask);
     }
 
     public static void Restore(nuint mask)
     {
-        SetThreadAffinityMask(GetCurrentThread(), mask);
+        var thread = GetCurrentThread();
+        SetThreadAffinityMask(thread, mask);
     }
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetLogicalProcessorInformationEx(int relation, byte[]? buffer, ref uint length);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial nint GetCurrentThread();
-
-    [LibraryImport("kernel32.dll")]
-    private static partial nuint SetThreadAffinityMask(nint thread, nuint mask);
 }

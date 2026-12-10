@@ -25,7 +25,8 @@ internal sealed class GemmaModel : IDisposable
     public float EmbedScale;
     public readonly Layer[] Layers = new Layer[LayerCount];
     public NormWeight FinalNorm;
-    public QMatrix Dense1, Dense2;
+    public QMatrix Dense1;
+    public QMatrix Dense2;
     public float Epsilon;
     public float AttentionScale;
     public float PoolClamp;
@@ -39,7 +40,9 @@ internal sealed class GemmaModel : IDisposable
     {
         var g = OnnxGraph.Read(onnxPath);
         var location = g.Initializers.Values.First(t => t.Location != null).Location!;
-        _weights = new MappedWeights(Path.Combine(Path.GetDirectoryName(onnxPath)!, location));
+        var directory = Path.GetDirectoryName(onnxPath)!;
+        var weightsPath = Path.Combine(directory, location);
+        _weights = new MappedWeights(weightsPath);
         try
         {
             Walk(g, location, _weights.Length);
@@ -95,10 +98,11 @@ internal sealed class GemmaModel : IDisposable
         {
             var dq = g.Producers[dequantized];
             Expect(dq.Op == "DequantizeLinear", $"{dequantized} comes from DequantizeLinear");
+            var q = g.Initializers[dq.Inputs[0]];
             return new QTable
             {
                 File = _weights,
-                Offset = External(g.Initializers[dq.Inputs[0]], OnnxTensor.Int8, MaxPositions, HalfDim),
+                Offset = External(q, OnnxTensor.Int8, MaxPositions, HalfDim),
                 Scale = g.Initializers[dq.Inputs[1]].Scalar(),
                 ZeroPoint = (int)g.Initializers[dq.Inputs[2]].Scalar(),
             };
@@ -116,7 +120,13 @@ internal sealed class GemmaModel : IDisposable
             }
 
             Expect(eps == Epsilon, $"{node} epsilon {eps}");
-            return new NormWeight { File = _weights, Offset = External(g.Initializers[node.Inputs[1]], OnnxTensor.Float, dim), Length = dim };
+            var weight = g.Initializers[node.Inputs[1]];
+            return new NormWeight
+            {
+                File = _weights,
+                Offset = External(weight, OnnxTensor.Float, dim),
+                Length = dim,
+            };
         }
 
         float Constant(OnnxNode node, int input)
@@ -131,10 +141,11 @@ internal sealed class GemmaModel : IDisposable
         Expect(gather.Op == "Gather" && gather.Inputs[1] == "input_ids", "Gather reads input_ids");
         var embedDq = g.Producers[gather.Inputs[0]];
         Expect(embedDq.Op == "DequantizeLinear", "token table is dequantized");
+        var tokenTable = g.Initializers[embedDq.Inputs[0]];
         Embed = new QMatrix
         {
             File = _weights,
-            Offset = External(g.Initializers[embedDq.Inputs[0]], OnnxTensor.Int8, Vocab, Hidden),
+            Offset = External(tokenTable, OnnxTensor.Int8, Vocab, Hidden),
             Rows = Vocab,
             Columns = Hidden,
             Scale = g.Initializers[embedDq.Inputs[1]].Scalar(),

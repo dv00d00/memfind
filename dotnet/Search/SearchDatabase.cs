@@ -159,9 +159,7 @@ internal static class SearchDatabase
 
         if (version is 1 or 2)
         {
-            Console.Error.WriteLine(
-                $"Rebuilding search index schema {version} for schema {SchemaVersion}."
-            );
+            Console.Error.WriteLine($"Rebuilding search index schema {version} for schema {SchemaVersion}.");
             SqliteSchema.Apply(db, "search-v5-rebuild");
         }
 
@@ -182,12 +180,7 @@ internal static class SearchDatabase
         SqliteVectors.Load(db);
         if (version is 3 or 4)
         {
-            SqliteSchema.Apply(
-                db,
-                "search-v5-migrate",
-                ("$model", ModelSpec.Default.Name),
-                ("$dim", ModelSpec.Default.Dim)
-            );
+            SqliteSchema.Apply(db, "search-v5-migrate", ("$model", ModelSpec.Default.Name), ("$dim", ModelSpec.Default.Dim));
         }
 
         transaction.Commit();
@@ -205,9 +198,7 @@ internal static class SearchDatabase
         {
             Db.Exec(db, "VACUUM");
             Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
-            Console.Error.WriteLine(
-                $"Compacted search index after schema {version} migration: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB."
-            );
+            Console.Error.WriteLine($"Compacted search index after schema {version} migration: {before / 1048576} MB -> {FileBytes(db) / 1048576} MB.");
         }
         catch (SqliteException e)
         {
@@ -246,7 +237,9 @@ internal static class SearchDatabase
         if (Setting(db, "model") is { } model)
         {
             Console.Error.WriteLine($"search index was built with model={model} — rebuilding for {spec.Name}");
-            Db.Exec(db, """
+            Db.Exec(
+                db,
+                """
                 INSERT INTO memory_fts(memory_fts) VALUES ('delete-all');
                 DELETE FROM memories;
                 INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
@@ -254,7 +247,8 @@ internal static class SearchDatabase
                 DELETE FROM chat_files;
                 DELETE FROM doc_vec;
                 DELETE FROM settings WHERE key IN ('include_agents', 'sources', 'built_at');
-                """);
+                """
+            );
         }
 
         Set(db, "dim", spec.Dim.ToString());
@@ -269,17 +263,8 @@ internal static class SearchDatabase
     private static long Quantize(SqliteConnection db, string table, string column)
     {
         long converted = 0;
-        using var select = Db.Command(
-            db,
-            $"SELECT rowid, {column} FROM {table} WHERE rowid > $after ORDER BY rowid LIMIT 1024",
-            ("$after", 0L)
-        );
-        using var update = Db.Command(
-            db,
-            $"UPDATE {table} SET {column} = $v WHERE rowid = $id",
-            ("$v", Array.Empty<byte>()),
-            ("$id", 0L)
-        );
+        using var select = Db.Command(db, $"SELECT rowid, {column} FROM {table} WHERE rowid > $after ORDER BY rowid LIMIT 1024", ("$after", 0L));
+        using var update = Db.Command(db, $"UPDATE {table} SET {column} = $v WHERE rowid = $id", ("$v", Array.Empty<byte>()), ("$id", 0L));
         var batch = new List<(long Id, byte[] Vec)>();
         do
         {
@@ -309,8 +294,7 @@ internal static class SearchDatabase
     /// <summary>Whether this database has every table the search needs (an older or foreign file has not).</summary>
     public static bool Ready(SqliteConnection c)
     {
-        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version"))
-            == SchemaVersion;
+        return Convert.ToInt32(Db.Scalar(c, "PRAGMA user_version")) == SchemaVersion;
     }
 
     /// <summary>

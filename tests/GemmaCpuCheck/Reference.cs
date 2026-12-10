@@ -1,5 +1,5 @@
 using GemmaCpu;
-using static GemmaCpu.GemmaModel;
+using static GemmaCpu.Weights.GemmaModel;
 
 namespace GemmaCpuCheck;
 

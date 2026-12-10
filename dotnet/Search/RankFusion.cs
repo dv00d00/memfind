@@ -22,21 +22,13 @@ internal static class RankFusion
 internal sealed class RankFusion<TKey, TItem>
     where TKey : notnull
 {
-    private readonly Dictionary<
-        TKey,
-        (TItem Item, float Score, List<RankFusion.Leg> Legs)
-    > _entries = new();
+    private readonly Dictionary<TKey, (TItem Item, float Score, List<RankFusion.Leg> Legs)> _entries = new();
 
-    public IEnumerable<(TItem Item, float Score, List<RankFusion.Leg> Legs)> Values =>
-        _entries.Values;
+    public IEnumerable<(TItem Item, float Score, List<RankFusion.Leg> Legs)> Values => _entries.Values;
 
     public void Add(TKey key, in TItem item, string model, float score, int rank, float weight)
     {
-        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(
-            _entries,
-            key,
-            out var exists
-        );
+        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_entries, key, out var exists);
         if (!exists)
         {
             entry = (item, 0f, []);
@@ -56,8 +48,6 @@ internal sealed record HitLeg(
 {
     public static List<HitLeg>? From(List<RankFusion.Leg>? legs)
     {
-        return legs
-            ?.Select(leg => new HitLeg(leg.Model, Math.Round(leg.Score, 4), leg.Rank))
-            .ToList();
+        return legs?.Select(leg => new HitLeg(leg.Model, Math.Round(leg.Score, 4), leg.Rank)).ToList();
     }
 }

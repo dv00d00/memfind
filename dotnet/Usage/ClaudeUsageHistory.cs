@@ -6,10 +6,7 @@ namespace MemFind.Usage;
 
 internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 {
-    private readonly string? agentFile = Path.GetFileName(path)
-        .StartsWith("agent-", StringComparison.OrdinalIgnoreCase)
-        ? Path.GetFileName(path).Split('.')[0][6..]
-        : null;
+    private readonly string? agentFile = Path.GetFileName(path).StartsWith("agent-", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(path).Split('.')[0][6..] : null;
 
     private readonly Dictionary<string, List<(string Fingerprint, List<SearchHit> Hits)>> blobs = [];
     private readonly HashSet<string> displayed = [];
@@ -29,7 +26,7 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         }
 
         var fileAgent = Field(record, "isSidechain").ValueKind == JsonValueKind.False ? null : agentFile;
-        
+
         if ((Str(record, "agentId") ?? fileAgent) is { Length: > 0 } agent)
         {
             session += "/" + agent;
@@ -76,11 +73,7 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 
         if (type == "api-request-blob")
         {
-            if (
-                Str(message, "role") == "system"
-                && Str(record, "hash") is { } hash
-                && content.ValueKind == JsonValueKind.Array
-            )
+            if (Str(message, "role") == "system" && Str(record, "hash") is { } hash && content.ValueKind == JsonValueKind.Array)
             {
                 foreach (var part in content.EnumerateArray())
                 {
@@ -94,10 +87,7 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
             return;
         }
 
-        if (
-            Field(record, "timestamp") is not { ValueKind: JsonValueKind.String } timestamp
-            || !timestamp.TryGetDateTimeOffset(out var at)
-        )
+        if (Field(record, "timestamp") is not { ValueKind: JsonValueKind.String } timestamp || !timestamp.TryGetDateTimeOffset(out var at))
         {
             return;
         }
@@ -109,23 +99,13 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
             {
                 foreach (var part in tail.EnumerateArray())
                 {
-                    if (
-                        part.ValueKind == JsonValueKind.String
-                        && blobs.Remove(part.GetString()!, out var blocks)
-                    )
+                    if (part.ValueKind == JsonValueKind.String && blobs.Remove(part.GetString()!, out var blocks))
                     {
                         foreach (var block in blocks)
                         {
                             if (displayed.Add(block.Fingerprint))
                             {
-                                input.Emit(
-                                    session,
-                                    null,
-                                    "blob:" + block.Fingerprint,
-                                    at,
-                                    "shown",
-                                    block.Hits
-                                );
+                                input.Emit(session, null, "blob:" + block.Fingerprint, at, "shown", block.Hits);
                             }
                         }
                     }
@@ -172,22 +152,17 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
                 var offset = Field(args, "offset");
                 var hit = name switch
                 {
-                    "Read" when Str(args, "file_path") is { } file => 
-                        input.Opened(
-                            file,
-                            offset.ValueKind == JsonValueKind.Number
-                            && offset.TryGetInt64(out var start)
-                                ? start
-                                : 0,
-                            cwd
-                        ),
-                    
-                    "Bash" or "PowerShell" when Str(args, "command") is { } command && !Flag(args, "run_in_background") => 
-                        input.CommandRead(command, cwd),
-                    
+                    "Read" when Str(args, "file_path") is { } file => input.Opened(
+                        file,
+                        offset.ValueKind == JsonValueKind.Number && offset.TryGetInt64(out var start) ? start : 0,
+                        cwd
+                    ),
+
+                    "Bash" or "PowerShell" when Str(args, "command") is { } command && !Flag(args, "run_in_background") => input.CommandRead(command, cwd),
+
                     _ => null,
                 };
-                
+
                 if (hit != null)
                 {
                     pending[id] = (session, turn, hit, name != "Read");
@@ -233,14 +208,10 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         {
             if (!shell)
             {
-                return Str(result, "type") == "text"
-                       && Nonempty(Field(Field(result, "file"), "content"));
+                return Str(result, "type") == "text" && Nonempty(Field(Field(result, "file"), "content"));
             }
 
-            return !Flag(result, "interrupted")
-                   && Str(result, "backgroundTaskId") == null
-                   && !Nonempty(Field(result, "stderr"))
-                   && Nonempty(Field(result, "stdout"));
+            return !Flag(result, "interrupted") && Str(result, "backgroundTaskId") == null && !Nonempty(Field(result, "stderr")) && Nonempty(Field(result, "stdout"));
         }
 
         if (result.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
@@ -250,12 +221,7 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 
         return content.ValueKind == JsonValueKind.String
             ? !string.IsNullOrWhiteSpace(content.GetString())
-            : content.ValueKind == JsonValueKind.Array
-                && content
-                    .EnumerateArray()
-                    .Any(b =>
-                        Str(b, "type") == "text" && !string.IsNullOrWhiteSpace(Str(b, "text"))
-                    );
+            : content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(b => Str(b, "type") == "text" && !string.IsNullOrWhiteSpace(Str(b, "text")));
     }
 
     private void ReadBlob(string hash, string text)
@@ -266,11 +232,7 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
         {
             var atLineStart = start == 0 || text[start - 1] == '\n';
             start += prefix.Length;
-            if (
-                atLineStart
-                && Block(text[start..]) is { } block
-                && !displayed.Contains(block.Fingerprint)
-            )
+            if (atLineStart && Block(text[start..]) is { } block && !displayed.Contains(block.Fingerprint))
             {
                 if (!blobs.TryGetValue(hash, out var list))
                 {
@@ -298,23 +260,17 @@ internal sealed class ClaudeUsageHistory(string path, HistoryInput input)
 
         var block = lines.ToString();
         var hits = input.Displayed(block);
-        return hits.Count == 0
-            ? null
-            : (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(block))), hits);
+        return hits.Count == 0 ? null : (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(block))), hits);
     }
 
     private static JsonElement Field(JsonElement obj, string key)
     {
-        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value)
-            ? value
-            : default;
+        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value) ? value : default;
     }
 
     private static string? Str(JsonElement obj, string key)
     {
-        return Field(obj, key) is { ValueKind: JsonValueKind.String } value
-            ? value.GetString()
-            : null;
+        return Field(obj, key) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
     }
 
     private static bool Flag(JsonElement obj, string key)

@@ -33,10 +33,13 @@ internal static class Proto
             switch (wire)
             {
                 case 0:
-                    yield return new ProtoField(number, wire, Varint(buf.Span, ref i), default);
+                    var varint = Varint(buf.Span, ref i);
+                    yield return new ProtoField(number, wire, varint, default);
                     break;
                 case 1:
-                    yield return new ProtoField(number, wire, BitConverter.ToUInt64(buf.Span.Slice(i, 8)), default);
+                    var fixed64Bytes = buf.Span.Slice(i, 8);
+                    var fixed64 = BitConverter.ToUInt64(fixed64Bytes);
+                    yield return new ProtoField(number, wire, fixed64, default);
                     i += 8;
                     break;
                 case 2:
@@ -45,7 +48,9 @@ internal static class Proto
                     i += n;
                     break;
                 case 5:
-                    yield return new ProtoField(number, wire, BitConverter.ToUInt32(buf.Span.Slice(i, 4)), default);
+                    var fixed32Bytes = buf.Span.Slice(i, 4);
+                    var fixed32 = BitConverter.ToUInt32(fixed32Bytes);
+                    yield return new ProtoField(number, wire, fixed32, default);
                     i += 4;
                     break;
                 default:
@@ -60,7 +65,8 @@ internal static class Proto
         var i = 0;
         while (i < buf.Length)
         {
-            list.Add(Varint(buf.Span, ref i));
+            var value = Varint(buf.Span, ref i);
+            list.Add(value);
         }
 
         return list;

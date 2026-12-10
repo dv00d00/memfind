@@ -10,8 +10,7 @@ namespace GemmaCpuCheck;
 /// </summary>
 internal static class Inputs
 {
-    public static readonly string ModelDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", "embeddinggemma-300m-int8");
+    public static readonly string ModelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", "embeddinggemma-300m-int8");
 
     public static string OnnxPath => Path.Combine(ModelDir, "model_quantized.onnx");
 
@@ -42,9 +41,7 @@ internal static class Inputs
         }
 
         var tok = new QueryTokenizer(Path.Combine(ModelDir, "tokenizer.model"));
-        var prompts = PromptsPath is { } path
-            ? JsonSerializer.Deserialize(File.ReadAllText(path), PromptJson.Default.ListString)!
-            : [.. Sentences];
+        var prompts = PromptsPath is { } path ? JsonSerializer.Deserialize(File.ReadAllText(path), PromptJson.Default.ListString)! : [.. Sentences];
         return prompts.Select(tok.Encode).ToList();
     }
 
@@ -64,7 +61,10 @@ internal static class Inputs
 
     public static (double Cos, double MaxAbs) Compare(float[] a, float[] b)
     {
-        double dot = 0, na = 0, nb = 0, max = 0;
+        double dot = 0,
+            na = 0,
+            nb = 0,
+            max = 0;
         for (var i = 0; i < a.Length; i++)
         {
             dot += (double)a[i] * b[i];

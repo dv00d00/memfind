@@ -51,7 +51,11 @@ internal sealed class Workers : IDisposable
                 }
 
                 Loop(index);
-            }) { IsBackground = true, Name = $"gemma-{i}" };
+            })
+            {
+                IsBackground = true,
+                Name = $"gemma-{i}",
+            };
             _threads[i - 1].Start();
         }
     }
@@ -117,8 +121,7 @@ internal sealed class Workers : IDisposable
                 if ((++spins & 255) == 0 && Stopwatch.GetTimestamp() - start > spinTicks)
                 {
                     Volatile.Write(ref _asleep[index * 16], 1);
-                    if (Volatile.Read(ref _generation) != seen
-                        && Interlocked.CompareExchange(ref _asleep[index * 16], 0, 1) == 1)
+                    if (Volatile.Read(ref _generation) != seen && Interlocked.CompareExchange(ref _asleep[index * 16], 0, 1) == 1)
                     {
                         break; // work arrived before anyone saw us asleep
                     }

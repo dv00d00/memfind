@@ -45,14 +45,7 @@ internal sealed class HitLog : IDisposable
             // Early unversioned logs have either, both or neither of these columns.
             foreach (var column in new[] { "provider", "turn" })
             {
-                if (
-                    Db.Scalar(
-                        db,
-                        "SELECT 1 FROM pragma_table_info('events') WHERE name = $name",
-                        ("$name", column)
-                    )
-                    is null
-                )
+                if (Db.Scalar(db, "SELECT 1 FROM pragma_table_info('events') WHERE name = $name", ("$name", column)) is null)
                 {
                     SqliteSchema.Apply(db, $"hits-v1-add-{column}");
                 }
@@ -69,15 +62,9 @@ internal sealed class HitLog : IDisposable
 
     public (long Length, long Lines, long FileSize, byte[] TailHash)? Transcript(string path)
     {
-        using var command = Db.Command(
-            db,
-            "SELECT length, lines, file_size, tail_hash FROM transcripts WHERE path = $path",
-            ("$path", path)
-        );
+        using var command = Db.Command(db, "SELECT length, lines, file_size, tail_hash FROM transcripts WHERE path = $path", ("$path", path));
         using var reader = command.ExecuteReader();
-        return reader.Read()
-            ? (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), (byte[])reader.GetValue(3))
-            : null;
+        return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), (byte[])reader.GetValue(3)) : null;
     }
 
     public void SaveTranscript(string path, long length, long lines, long fileSize, byte[] tailHash)
@@ -102,15 +89,7 @@ internal sealed class HitLog : IDisposable
         return db.BeginTransaction();
     }
 
-    public bool Insert(
-        Guid eventKey,
-        DateTimeOffset occurredAt,
-        string action,
-        string provider,
-        string session,
-        string? turn,
-        IReadOnlyList<SearchHit> hits
-    )
+    public bool Insert(Guid eventKey, DateTimeOffset occurredAt, string action, string provider, string session, string? turn, IReadOnlyList<SearchHit> hits)
     {
         var eventId = Db.Scalar(
             db,

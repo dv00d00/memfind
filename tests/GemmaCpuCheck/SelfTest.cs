@@ -33,8 +33,13 @@ internal static partial class SelfTest
         var last = external.MaxBy(t => t.Offset)!.Name;
 
         var sub = Write(dir, "sub.onnx", NodeEdit(model, "/model/layers.0/Add_1", f => f.Number == 4 ? "Sub"u8.ToArray() : null));
-        var scale = Write(dir, "scale.onnx", NodeEdit(model, "/model/layers.0/attn/MultiHeadAttention",
-            f => f.Number == 5 && Proto.Name(f.Bytes) == "scale" ? Edit(f.Bytes, a => a.Number == 2 ? BitConverter.GetBytes(0.5f) : null) : null));
+        var scale = Write(
+            dir,
+            "scale.onnx",
+            NodeEdit(model, "/model/layers.0/attn/MultiHeadAttention", f =>
+                f.Number == 5 && Proto.Name(f.Bytes) == "scale" ? Edit(f.Bytes, a => a.Number == 2 ? BitConverter.GetBytes(0.5f) : null) : null
+            )
+        );
         var negative = Write(dir, "negative.onnx", OffsetEdit(model, last, "-1"));
         var overflow = Write(dir, "overflow.onnx", OffsetEdit(model, last, (long.MaxValue - 1).ToString()));
 
@@ -82,8 +87,7 @@ internal static partial class SelfTest
         Throws<ArgumentOutOfRangeException>("length 0", () => e.Embed([]));
         Throws<ArgumentOutOfRangeException>($"length {GemmaModel.MaxPositions + 1}", () => e.Embed(new int[GemmaModel.MaxPositions + 1]));
         var again = e.Embed(ids);
-        Check("a valid Embed after the refused ones is bitwise unchanged",
-            MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(again.AsSpan())));
+        Check("a valid Embed after the refused ones is bitwise unchanged", MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(again.AsSpan())));
 
         e.Dispose();
         e.Dispose();
@@ -100,20 +104,22 @@ internal static partial class SelfTest
 
     private static byte[] NodeEdit(byte[] model, string node, Func<ProtoField, byte[]?> edit)
     {
-        return Edit(model, m => m.Number == 7
-            ? Edit(m.Bytes, f => f.Number == 1 && OnnxNode.Parse(f.Bytes).Name == node ? Edit(f.Bytes, edit) : null)
-            : null);
+        return Edit(model, m => m.Number == 7 ? Edit(m.Bytes, f => f.Number == 1 && OnnxNode.Parse(f.Bytes).Name == node ? Edit(f.Bytes, edit) : null) : null);
     }
 
     private static byte[] OffsetEdit(byte[] model, string tensor, string offset)
     {
-        return Edit(model, m => m.Number == 7
-            ? Edit(m.Bytes, f => f.Number == 5 && OnnxTensor.Parse(f.Bytes).Name == tensor
-                ? Edit(f.Bytes, t => t.Number == 13 && Proto.Name(t.Bytes) == "offset"
-                    ? Edit(t.Bytes, e => e.Number == 2 ? Encoding.UTF8.GetBytes(offset) : null)
-                    : null)
-                : null)
-            : null);
+        return Edit(model, m =>
+            m.Number == 7
+                ? Edit(m.Bytes, f =>
+                    f.Number == 5 && OnnxTensor.Parse(f.Bytes).Name == tensor
+                        ? Edit(f.Bytes, t =>
+                            t.Number == 13 && Proto.Name(t.Bytes) == "offset" ? Edit(t.Bytes, e => e.Number == 2 ? Encoding.UTF8.GetBytes(offset) : null) : null
+                        )
+                        : null
+                )
+                : null
+        );
     }
 
     /// <summary>The message re-encoded, with each field's payload replaced where edit returns one.</summary>
@@ -126,9 +132,15 @@ internal static partial class SelfTest
             Varint(o, (ulong)((f.Number << 3) | f.WireType));
             switch (f.WireType)
             {
-                case 0: Varint(o, f.Value); break;
-                case 1: o.Write(BitConverter.GetBytes(f.Value)); break;
-                case 5: o.Write(payload ?? BitConverter.GetBytes((uint)f.Value)); break;
+                case 0:
+                    Varint(o, f.Value);
+                    break;
+                case 1:
+                    o.Write(BitConverter.GetBytes(f.Value));
+                    break;
+                case 5:
+                    o.Write(payload ?? BitConverter.GetBytes((uint)f.Value));
+                    break;
                 case 2:
                     var bytes = payload ?? f.Bytes.ToArray();
                     Varint(o, (ulong)bytes.Length);
@@ -156,7 +168,8 @@ internal static partial class SelfTest
         _failed += ok ? 0 : 1;
     }
 
-    private static void Throws<T>(string name, Action action) where T : Exception
+    private static void Throws<T>(string name, Action action)
+        where T : Exception
     {
         try
         {

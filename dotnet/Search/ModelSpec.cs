@@ -40,20 +40,11 @@ internal sealed record ModelSpec(
         "sentence_embedding",
         "model_quantized.onnx",
         [
-            (
-                "https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx",
-                "model_quantized.onnx"
-            ),
+            ("https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx", "model_quantized.onnx"),
             // ORT resolves the external weights by the name in the graph, so both files keep
             // their published names and live side by side.
-            (
-                "https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx_data",
-                "model_quantized.onnx_data"
-            ),
-            (
-                "https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/tokenizer.model",
-                "tokenizer.model"
-            ),
+            ("https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_quantized.onnx_data", "model_quantized.onnx_data"),
+            ("https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/tokenizer.model", "tokenizer.model"),
         ],
         0.38
     );

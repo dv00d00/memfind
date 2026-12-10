@@ -87,17 +87,9 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 
         if (type == "event_msg")
         {
-            if (
-                kind == "item_completed"
-                && (String(a, "thread_id") is not { } thread || thread == session)
-            )
+            if (kind == "item_completed" && (String(a, "thread_id") is not { } thread || thread == session))
             {
-                Completed(
-                    Field(a, "item"),
-                    currentTurn,
-                    UnixTime(a, "completed_at_ms", 1) ?? at.Value,
-                    line
-                );
+                Completed(Field(a, "item"), currentTurn, UnixTime(a, "completed_at_ms", 1) ?? at.Value, line);
             }
 
             if (kind is "task_complete" or "turn_aborted")
@@ -125,20 +117,12 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 
             for (var i = 0; i < content.GetArrayLength(); i++)
             {
-                if (
-                    i >= kinds.GetArrayLength()
-                    || kinds[i].ValueKind != JsonValueKind.String
-                    || kinds[i].GetString() != "hooks.additional_context"
-                )
+                if (i >= kinds.GetArrayLength() || kinds[i].ValueKind != JsonValueKind.String || kinds[i].GetString() != "hooks.additional_context")
                 {
                     continue;
                 }
 
-                if (
-                    String(content[i], "type") != "input_text"
-                    || String(content[i], "text") is not { } block
-                    || !block.StartsWith("memfind:", StringComparison.Ordinal)
-                )
+                if (String(content[i], "type") != "input_text" || String(content[i], "text") is not { } block || !block.StartsWith("memfind:", StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -146,14 +130,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
                 var hits = input.Displayed(block);
                 if (hits.Count > 0)
                 {
-                    input.Emit(
-                        session,
-                        currentTurn,
-                        Key(String(a, "id"), line) + "/" + i,
-                        at.Value,
-                        "shown",
-                        hits
-                    );
+                    input.Emit(session, currentTurn, Key(String(a, "id"), line) + "/" + i, at.Value, "shown", hits);
                 }
             }
 
@@ -166,10 +143,8 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         }
 
         if (
-            (
-                kind == "function_call"
-                && String(a, "name") is "exec_command" or "functions.exec_command"
-            ) || (kind == "custom_tool_call" && String(a, "name") is "exec" or "functions.exec")
+            (kind == "function_call" && String(a, "name") is "exec_command" or "functions.exec_command")
+            || (kind == "custom_tool_call" && String(a, "name") is "exec" or "functions.exec")
         )
         {
             var command = Arguments(a, kind == "custom_tool_call", out var workdir);
@@ -202,11 +177,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         }
 
         var n = argv.GetArrayLength();
-        if (
-            argv[0].ValueKind != JsonValueKind.String
-            || argv[n - 1].ValueKind != JsonValueKind.String
-            || argv[n - 2].ValueKind != JsonValueKind.String
-        )
+        if (argv[0].ValueKind != JsonValueKind.String || argv[n - 1].ValueKind != JsonValueKind.String || argv[n - 2].ValueKind != JsonValueKind.String)
         {
             return;
         }
@@ -214,10 +185,8 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         var shell = Path.GetFileNameWithoutExtension(argv[0].GetString())?.ToLowerInvariant();
         var flag = argv[n - 2].GetString();
         if (
-            !(
-                shell is "pwsh" or "powershell"
-                && string.Equals(flag, "-Command", StringComparison.OrdinalIgnoreCase)
-            ) && !(shell is "sh" or "bash" or "zsh" && flag is "-c" or "-lc")
+            !(shell is "pwsh" or "powershell" && string.Equals(flag, "-Command", StringComparison.OrdinalIgnoreCase))
+            && !(shell is "sh" or "bash" or "zsh" && flag is "-c" or "-lc")
         )
         {
             return;
@@ -230,9 +199,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         if (id == null || !calls.Remove(id))
         {
             var match = calls.FirstOrDefault(pair =>
-                pair.Value.Command == command
-                && string.Equals(pair.Value.Cwd, workdir, StringComparison.OrdinalIgnoreCase)
-                && pair.Value.Turn == currentTurn
+                pair.Value.Command == command && string.Equals(pair.Value.Cwd, workdir, StringComparison.OrdinalIgnoreCase) && pair.Value.Turn == currentTurn
             );
             if (match.Key != null)
             {
@@ -240,9 +207,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             }
         }
 
-        if (String(item, "status") == "completed"
-            && SuccessFields(item, "aggregated_output")
-            && input.CommandRead(command, workdir) is { } hit)
+        if (String(item, "status") == "completed" && SuccessFields(item, "aggregated_output") && input.CommandRead(command, workdir) is { } hit)
         {
             input.Emit(session!, currentTurn, Key(id, line), at, "opened", [hit]);
         }
@@ -286,7 +251,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             return null;
         }
     }
-    
+
     private const string Literal = "\"(?:[^\"\\\\]|\\\\.)*\"";
 
     [GeneratedRegex(
@@ -303,14 +268,15 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
         return result.ValueKind switch
         {
             JsonValueKind.Object => !wrapper && SuccessFields(result, "output"),
-            JsonValueKind.Array when wrapper && result.GetArrayLength() == 2 &&
-                                     String(result[0], "text") is { } header &&
-                                     header.StartsWith("Script completed\n", StringComparison.Ordinal) &&
-                                     String(result[1], "text") is { } body => JsonSuccess(body),
-            JsonValueKind.Array when !wrapper && result.GetArrayLength() == 1 && String(result[0], "text") is { } text
-                => NativeSuccess(text),
+            JsonValueKind.Array
+                when wrapper
+                    && result.GetArrayLength() == 2
+                    && String(result[0], "text") is { } header
+                    && header.StartsWith("Script completed\n", StringComparison.Ordinal)
+                    && String(result[1], "text") is { } body => JsonSuccess(body),
+            JsonValueKind.Array when !wrapper && result.GetArrayLength() == 1 && String(result[0], "text") is { } text => NativeSuccess(text),
             JsonValueKind.Array => false,
-            _ => !wrapper && result.ValueKind == JsonValueKind.String && NativeSuccess(result.GetString()!)
+            _ => !wrapper && result.ValueKind == JsonValueKind.String && NativeSuccess(result.GetString()!),
         };
     }
 
@@ -337,8 +303,7 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             marker = reader.ReadLine();
         }
 
-        return marker is "Output:" or "Final output:"
-               && !string.IsNullOrWhiteSpace(reader.ReadToEnd());
+        return marker is "Output:" or "Final output:" && !string.IsNullOrWhiteSpace(reader.ReadToEnd());
     }
 
     private static bool JsonSuccess(string text)
@@ -369,17 +334,13 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
             return "line/" + line;
         }
 
-        var suffix = id.StartsWith("exec-", StringComparison.Ordinal)
-            ? id[5..]
-            : id[(id.IndexOf('_') + 1)..];
+        var suffix = id.StartsWith("exec-", StringComparison.Ordinal) ? id[5..] : id[(id.IndexOf('_') + 1)..];
         return Guid.TryParse(suffix, out _) ? "global:" + id : id;
     }
 
     private static JsonElement Field(JsonElement obj, string name)
     {
-        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value)
-            ? value
-            : default;
+        return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) ? value : default;
     }
 
     private static string? String(JsonElement obj, string name)
@@ -389,30 +350,18 @@ internal sealed partial class CodexUsageHistory(string path, HistoryInput input)
 
     private static DateTimeOffset? Timestamp(JsonElement obj)
     {
-        return DateTimeOffset.TryParse(
-            String(obj, "timestamp"),
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal,
-            out var at
-        )
-            ? at
-            : null;
+        return DateTimeOffset.TryParse(String(obj, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
     }
 
     private static DateTimeOffset? UnixTime(JsonElement obj, string name, int factor)
     {
-        if (
-            Field(obj, name) is not { ValueKind: JsonValueKind.Number } n
-            || !n.TryGetDouble(out var value)
-        )
+        if (Field(obj, name) is not { ValueKind: JsonValueKind.Number } n || !n.TryGetDouble(out var value))
         {
             return null;
         }
 
         var ms = value * factor;
-        return ms is >= -62135596800000 and <= 253402300799999
-            ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms)
-            : null;
+        return ms is >= -62135596800000 and <= 253402300799999 ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null;
     }
 
     private sealed record Call(string Command, string? Cwd, string? Turn, SearchHit Hit);

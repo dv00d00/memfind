@@ -13,14 +13,7 @@ namespace MemFind.PromptHook;
 internal static class QueryHost
 {
     /// <summary>What a context request carries besides the query vector the host computes.</summary>
-    internal sealed record ContextRequest(
-        string Input,
-        string Store,
-        int K,
-        int Candidates,
-        bool Lexical,
-        RecencyOptions Recency
-    );
+    internal sealed record ContextRequest(string Input, string Store, int K, int Candidates, bool Lexical, RecencyOptions Recency);
 
     private const int PipeInstances = 4;
 
@@ -48,33 +41,20 @@ internal static class QueryHost
 
     private static string Tag(ModelSpec spec, bool gpu)
     {
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "memfind",
-            spec.Name
-        );
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", spec.Name);
         var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Embedder.QueryThreads);
         if (gpu)
         {
             key.Append("|cuda");
         }
 
-        foreach (
-            var file in spec
-                .Files.Select(f => Path.Combine(dir, f.File))
-                .Append(EntryPath(Environment.ProcessPath!))
-        )
+        foreach (var file in spec.Files.Select(f => Path.Combine(dir, f.File)).Append(EntryPath(Environment.ProcessPath!)))
         {
             var info = new FileInfo(file);
-            key.Append('|')
-                .Append(info.Exists ? info.Length : -1)
-                .Append('|')
-                .Append(info.LastWriteTimeUtc.Ticks);
+            key.Append('|').Append(info.Exists ? info.Length : -1).Append('|').Append(info.LastWriteTimeUtc.Ticks);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[
-            ..12
-        ];
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..12];
     }
 
     /// <summary>Try a running host, or wait for a started host until the hook's deadline.</summary>
@@ -84,12 +64,7 @@ internal static class QueryHost
         {
             var name = PipeName(spec, gpu);
             var text = StrictUtf8.GetBytes(query);
-            using var pipe = new NamedPipeClientStream(
-                ".",
-                name,
-                PipeDirection.InOut,
-                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous
-            );
+            using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
             try
             {
                 pipe.Connect(deadline is { } end ? RemainingMs(end) : ConnectMs);
@@ -103,9 +78,7 @@ internal static class QueryHost
             var message = new byte[4 + text.Length];
             BinaryPrimitives.WriteInt32LittleEndian(message, text.Length);
             text.CopyTo(message, 4);
-            using var reply = new CancellationTokenSource(
-                deadline is { } expiry ? RemainingMs(expiry) : ReplyMs
-            );
+            using var reply = new CancellationTokenSource(deadline is { } expiry ? RemainingMs(expiry) : ReplyMs);
             pipe.WriteAsync(message, reply.Token).AsTask().GetAwaiter().GetResult();
             var bytes = new byte[spec.Dim * sizeof(float)];
             pipe.ReadExactlyAsync(bytes, reply.Token).AsTask().GetAwaiter().GetResult();
@@ -143,12 +116,7 @@ internal static class QueryHost
 
             var message = payload.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(4), message.Length - 8);
-            using var pipe = new NamedPipeClientStream(
-                ".",
-                PipeName(spec, gpu),
-                PipeDirection.InOut,
-                PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous
-            );
+            using var pipe = new NamedPipeClientStream(".", PipeName(spec, gpu), PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
             try
             {
                 pipe.Connect(ConnectMs);
@@ -316,13 +284,7 @@ internal static class QueryHost
                 {
                     try
                     {
-                        using var pipe = new NamedPipeServerStream(
-                            name,
-                            PipeDirection.InOut,
-                            PipeInstances,
-                            PipeTransmissionMode.Byte,
-                            PipeOptions.CurrentUserOnly
-                        );
+                        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, PipeInstances, PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
                         pipe.WaitForConnection();
                         pipe.ReadExactly(length);
                         if (BinaryPrimitives.ReadInt32LittleEndian(length) == ContextKind)
@@ -385,12 +347,7 @@ internal static class QueryHost
     /// </summary>
     private static IQueryEmbedder LoadQueryEmbedder(ModelSpec spec, bool gpu)
     {
-        if (
-            !gpu
-            && GemmaCpuEngine.IsSupported
-            && spec == ModelSpec.Gemma
-            && Environment.GetEnvironmentVariable("MEMFIND_QUERY_ENGINE") != "ort"
-        )
+        if (!gpu && GemmaCpuEngine.IsSupported && spec == ModelSpec.Gemma && Environment.GetEnvironmentVariable("MEMFIND_QUERY_ENGINE") != "ort")
         {
             try
             {
@@ -398,9 +355,7 @@ internal static class QueryHost
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine(
-                    $"WARNING: the gemma-cpu query engine did not load ({e.GetType().Name}: {e.Message}). Using ONNX Runtime."
-                );
+                Console.Error.WriteLine($"WARNING: the gemma-cpu query engine did not load ({e.GetType().Name}: {e.Message}). Using ONNX Runtime.");
             }
         }
 

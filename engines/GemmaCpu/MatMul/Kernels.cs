@@ -25,12 +25,35 @@ internal interface IRows
     static abstract int Count { get; }
 }
 
-internal struct Rows1 : IRows { public static int Count => 1; }
-internal struct Rows2 : IRows { public static int Count => 2; }
-internal struct Rows3 : IRows { public static int Count => 3; }
-internal struct Rows4 : IRows { public static int Count => 4; }
-internal struct Rows5 : IRows { public static int Count => 5; }
-internal struct Rows6 : IRows { public static int Count => 6; }
+internal struct Rows1 : IRows
+{
+    public static int Count => 1;
+}
+
+internal struct Rows2 : IRows
+{
+    public static int Count => 2;
+}
+
+internal struct Rows3 : IRows
+{
+    public static int Count => 3;
+}
+
+internal struct Rows4 : IRows
+{
+    public static int Count => 4;
+}
+
+internal struct Rows5 : IRows
+{
+    public static int Count => 5;
+}
+
+internal struct Rows6 : IRows
+{
+    public static int Count => 6;
+}
 
 /// <summary>A compile-time switch.</summary>
 internal interface IFlag
@@ -38,8 +61,15 @@ internal interface IFlag
     static abstract bool On { get; }
 }
 
-internal struct Yes : IFlag { public static bool On => true; }
-internal struct No : IFlag { public static bool On => false; }
+internal struct Yes : IFlag
+{
+    public static bool On => true;
+}
+
+internal struct No : IFlag
+{
+    public static bool On => false;
+}
 
 /// <summary>What a micro-tile does with its accumulators: one row of the tile, columns [0, 8) and [8, 16).</summary>
 internal interface IEpilogue
@@ -51,8 +81,8 @@ internal interface IEpilogue
 internal ref struct Epilogue
 {
     public float Scale;
-    public float ZeroPointScale;          // scale * zero point of an int8 matrix
-    public ReadOnlySpan<float> RowSums;  // sum of each left row, from the tile's first row
+    public float ZeroPointScale; // scale * zero point of an int8 matrix
+    public ReadOnlySpan<float> RowSums; // sum of each left row, from the tile's first row
 }
 
 /// <summary>output = scale * acc.</summary>
@@ -62,8 +92,10 @@ internal struct Plain : IEpilogue
     public static void Store(in Epilogue epilogue, ref float output, int row, Vector256<float> low, Vector256<float> high)
     {
         var scale = Vector256.Create(epilogue.Scale);
-        Vector256.StoreUnsafe(low * scale, ref output);
-        Vector256.StoreUnsafe(high * scale, ref output, 8);
+        var scaledLow = low * scale;
+        Vector256.StoreUnsafe(scaledLow, ref output);
+        var scaledHigh = high * scale;
+        Vector256.StoreUnsafe(scaledHigh, ref output, 8);
     }
 }
 
@@ -75,8 +107,10 @@ internal struct Affine : IEpilogue
     {
         var scale = Vector256.Create(epilogue.Scale);
         var term = Vector256.Create(epilogue.ZeroPointScale * epilogue.RowSums[row]);
-        Vector256.StoreUnsafe(Fma.MultiplySubtract(low, scale, term), ref output);
-        Vector256.StoreUnsafe(Fma.MultiplySubtract(high, scale, term), ref output, 8);
+        var affineLow = Fma.MultiplySubtract(low, scale, term);
+        Vector256.StoreUnsafe(affineLow, ref output);
+        var affineHigh = Fma.MultiplySubtract(high, scale, term);
+        Vector256.StoreUnsafe(affineHigh, ref output, 8);
     }
 }
 
@@ -94,16 +128,28 @@ internal struct Int8Panel : IPanel
     public static Vector256<float> Low(ref byte row) => Kernels.ToFloat(ref row);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> High(ref byte row) => Kernels.ToFloat(ref Unsafe.Add(ref row, 8));
+    public static Vector256<float> High(ref byte row)
+    {
+        ref var highHalf = ref Unsafe.Add(ref row, 8);
+        return Kernels.ToFloat(ref highHalf);
+    }
 }
 
 internal struct FloatPanel : IPanel
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> Low(ref byte row) => Vector256.LoadUnsafe(ref Unsafe.As<byte, float>(ref row));
+    public static Vector256<float> Low(ref byte row)
+    {
+        ref var values = ref Unsafe.As<byte, float>(ref row);
+        return Vector256.LoadUnsafe(ref values);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> High(ref byte row) => Vector256.LoadUnsafe(ref Unsafe.As<byte, float>(ref row), 8);
+    public static Vector256<float> High(ref byte row)
+    {
+        ref var values = ref Unsafe.As<byte, float>(ref row);
+        return Vector256.LoadUnsafe(ref values, 8);
+    }
 }
 
 internal static class Kernels
@@ -114,18 +160,32 @@ internal static class Kernels
     /// </summary>
     [MethodImpl(Hot.Options)]
     public static void Tile<TRows, TPanel, TPrefetch, TEpilogue>(
-        ref float left, int leftStride, ref byte right, nint rightStride, int depth, ref float output, int outputStride, in Epilogue epilogue)
+        ref float left,
+        int leftStride,
+        ref byte right,
+        nint rightStride,
+        int depth,
+        ref float output,
+        int outputStride,
+        in Epilogue epilogue
+    )
         where TRows : struct, IRows
         where TPanel : struct, IPanel
         where TPrefetch : struct, IFlag
         where TEpilogue : struct, IEpilogue
     {
-        var acc00 = Vector256<float>.Zero; var acc01 = Vector256<float>.Zero;
-        var acc10 = Vector256<float>.Zero; var acc11 = Vector256<float>.Zero;
-        var acc20 = Vector256<float>.Zero; var acc21 = Vector256<float>.Zero;
-        var acc30 = Vector256<float>.Zero; var acc31 = Vector256<float>.Zero;
-        var acc40 = Vector256<float>.Zero; var acc41 = Vector256<float>.Zero;
-        var acc50 = Vector256<float>.Zero; var acc51 = Vector256<float>.Zero;
+        var acc00 = Vector256<float>.Zero;
+        var acc01 = Vector256<float>.Zero;
+        var acc10 = Vector256<float>.Zero;
+        var acc11 = Vector256<float>.Zero;
+        var acc20 = Vector256<float>.Zero;
+        var acc21 = Vector256<float>.Zero;
+        var acc30 = Vector256<float>.Zero;
+        var acc31 = Vector256<float>.Zero;
+        var acc40 = Vector256<float>.Zero;
+        var acc41 = Vector256<float>.Zero;
+        var acc50 = Vector256<float>.Zero;
+        var acc51 = Vector256<float>.Zero;
         ref var left0 = ref left;
         ref var left1 = ref TRows.Count > 1 ? ref Unsafe.Add(ref left, leftStride) : ref left;
         ref var left2 = ref TRows.Count > 2 ? ref Unsafe.Add(ref left, 2 * leftStride) : ref left;
@@ -145,20 +205,61 @@ internal static class Kernels
             var right1 = TPanel.High(ref right);
             right = ref Unsafe.AddByteOffset(ref right, rightStride);
             var value = Vector256.Create(Unsafe.Add(ref left0, i));
-            acc00 = Fma.MultiplyAdd(value, right0, acc00); acc01 = Fma.MultiplyAdd(value, right1, acc01);
-            if (TRows.Count > 1) { value = Vector256.Create(Unsafe.Add(ref left1, i)); acc10 = Fma.MultiplyAdd(value, right0, acc10); acc11 = Fma.MultiplyAdd(value, right1, acc11); }
-            if (TRows.Count > 2) { value = Vector256.Create(Unsafe.Add(ref left2, i)); acc20 = Fma.MultiplyAdd(value, right0, acc20); acc21 = Fma.MultiplyAdd(value, right1, acc21); }
-            if (TRows.Count > 3) { value = Vector256.Create(Unsafe.Add(ref left3, i)); acc30 = Fma.MultiplyAdd(value, right0, acc30); acc31 = Fma.MultiplyAdd(value, right1, acc31); }
-            if (TRows.Count > 4) { value = Vector256.Create(Unsafe.Add(ref left4, i)); acc40 = Fma.MultiplyAdd(value, right0, acc40); acc41 = Fma.MultiplyAdd(value, right1, acc41); }
-            if (TRows.Count > 5) { value = Vector256.Create(Unsafe.Add(ref left5, i)); acc50 = Fma.MultiplyAdd(value, right0, acc50); acc51 = Fma.MultiplyAdd(value, right1, acc51); }
+            acc00 = Fma.MultiplyAdd(value, right0, acc00);
+            acc01 = Fma.MultiplyAdd(value, right1, acc01);
+            if (TRows.Count > 1)
+            {
+                value = Vector256.Create(Unsafe.Add(ref left1, i));
+                acc10 = Fma.MultiplyAdd(value, right0, acc10);
+                acc11 = Fma.MultiplyAdd(value, right1, acc11);
+            }
+            if (TRows.Count > 2)
+            {
+                value = Vector256.Create(Unsafe.Add(ref left2, i));
+                acc20 = Fma.MultiplyAdd(value, right0, acc20);
+                acc21 = Fma.MultiplyAdd(value, right1, acc21);
+            }
+            if (TRows.Count > 3)
+            {
+                value = Vector256.Create(Unsafe.Add(ref left3, i));
+                acc30 = Fma.MultiplyAdd(value, right0, acc30);
+                acc31 = Fma.MultiplyAdd(value, right1, acc31);
+            }
+            if (TRows.Count > 4)
+            {
+                value = Vector256.Create(Unsafe.Add(ref left4, i));
+                acc40 = Fma.MultiplyAdd(value, right0, acc40);
+                acc41 = Fma.MultiplyAdd(value, right1, acc41);
+            }
+            if (TRows.Count > 5)
+            {
+                value = Vector256.Create(Unsafe.Add(ref left5, i));
+                acc50 = Fma.MultiplyAdd(value, right0, acc50);
+                acc51 = Fma.MultiplyAdd(value, right1, acc51);
+            }
         }
 
         TEpilogue.Store(epilogue, ref output, 0, acc00, acc01);
-        if (TRows.Count > 1) { TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, outputStride), 1, acc10, acc11); }
-        if (TRows.Count > 2) { TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 2 * outputStride), 2, acc20, acc21); }
-        if (TRows.Count > 3) { TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 3 * outputStride), 3, acc30, acc31); }
-        if (TRows.Count > 4) { TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 4 * outputStride), 4, acc40, acc41); }
-        if (TRows.Count > 5) { TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 5 * outputStride), 5, acc50, acc51); }
+        if (TRows.Count > 1)
+        {
+            TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, outputStride), 1, acc10, acc11);
+        }
+        if (TRows.Count > 2)
+        {
+            TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 2 * outputStride), 2, acc20, acc21);
+        }
+        if (TRows.Count > 3)
+        {
+            TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 3 * outputStride), 3, acc30, acc31);
+        }
+        if (TRows.Count > 4)
+        {
+            TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 4 * outputStride), 4, acc40, acc41);
+        }
+        if (TRows.Count > 5)
+        {
+            TEpilogue.Store(epilogue, ref Unsafe.Add(ref output, 5 * outputStride), 5, acc50, acc51);
+        }
     }
 
     /// <summary>
@@ -166,8 +267,16 @@ internal static class Kernels
     ///     left starts at the tile's first row, right at the block's first column, output at both.
     /// </summary>
     public static void Block<TPanel, TPrefetch, TEpilogue>(
-        ReadOnlySpan<float> left, int leftStride, ReadOnlySpan<byte> right, nint rightStride, int depth,
-        Span<float> output, int outputStride, in Epilogue epilogue, int rows)
+        ReadOnlySpan<float> left,
+        int leftStride,
+        ReadOnlySpan<byte> right,
+        nint rightStride,
+        int depth,
+        Span<float> output,
+        int outputStride,
+        in Epilogue epilogue,
+        int rows
+    )
         where TPanel : struct, IPanel
         where TPrefetch : struct, IFlag
         where TEpilogue : struct, IEpilogue
@@ -177,19 +286,36 @@ internal static class Kernels
         ref var outputStart = ref MemoryMarshal.GetReference(output);
         switch (rows)
         {
-            case 6: Tile<Rows6, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
-            case 5: Tile<Rows5, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
-            case 4: Tile<Rows4, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
-            case 3: Tile<Rows3, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
-            case 2: Tile<Rows2, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
-            default: Tile<Rows1, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue); break;
+            case 6:
+                Tile<Rows6, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
+            case 5:
+                Tile<Rows5, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
+            case 4:
+                Tile<Rows4, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
+            case 3:
+                Tile<Rows3, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
+            case 2:
+                Tile<Rows2, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
+            default:
+                Tile<Rows1, TPanel, TPrefetch, TEpilogue>(ref leftStart, leftStride, ref rightStart, rightStride, depth, ref outputStart, outputStride, epilogue);
+                break;
         }
     }
 
     /// <summary>8 int8 values, sign-extended to int32 and converted to float.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<float> ToFloat(ref byte values) =>
-        Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<long>(ref values)).AsSByte()));
+    public static Vector256<float> ToFloat(ref byte values)
+    {
+        var longs = Unsafe.ReadUnaligned<long>(ref values);
+        var vector128Bytes = Vector128.CreateScalarUnsafe(longs).AsSByte();
+        var int32 = Avx2.ConvertToVector256Int32(vector128Bytes);
+        return Avx.ConvertToVector256Single(int32);
+    }
 
     /// <summary>
     ///     How many right-matrix rows ahead the first pass over a weight block prefetches. A const, not a static readonly
@@ -207,7 +333,9 @@ internal static class Kernels
         var tiles = Tiles(rows);
         var size = rows / tiles;
         var extra = rows % tiles;
-        return (tile * size + Math.Min(tile, extra), size + (tile < extra ? 1 : 0));
+        var start = tile * size + Math.Min(tile, extra);
+        var count = size + (tile < extra ? 1 : 0);
+        return (start, count);
     }
 
     public static float Sum(ReadOnlySpan<float> values)

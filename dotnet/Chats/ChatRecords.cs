@@ -42,9 +42,7 @@ internal sealed record ChatHit(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("ts")] string Ts,
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("models")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        List<HitLeg>? Models
+    [property: JsonPropertyName("models")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<HitLeg>? Models
 );
 
 internal struct TranscriptMessage

@@ -17,8 +17,7 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
 
     public static Transcript Inspect(string path)
     {
-        var agent = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            .Any(part => part.Equals("subagents", StringComparison.OrdinalIgnoreCase));
+        var agent = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part.Equals("subagents", StringComparison.OrdinalIgnoreCase));
         using var stream = TranscriptFiles.Open(path);
         var transcript = new Transcript(false, agent, "", "");
         Jsonl.ReadHeader(stream, 3 * 65536 + 4, line => transcript = InspectHeader(line, agent));
@@ -33,23 +32,13 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
         {
             using var document = JsonDocument.Parse(reader.UnreadSequence);
             var root = document.RootElement;
-            if (
-                Get(root, "type") == "session_meta"
-                && root.TryGetProperty("payload", out var payload)
-                && payload.ValueKind == JsonValueKind.Object
-            )
+            if (Get(root, "type") == "session_meta" && root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
             {
                 agent |=
                     payload.TryGetProperty("source", out var source)
                     && (
-                        (
-                            source.ValueKind == JsonValueKind.Object
-                            && source.TryGetProperty("subagent", out _)
-                        )
-                        || (
-                            source.ValueKind == JsonValueKind.String
-                            && source.GetString() == "subagent"
-                        )
+                        (source.ValueKind == JsonValueKind.Object && source.TryGetProperty("subagent", out _))
+                        || (source.ValueKind == JsonValueKind.String && source.GetString() == "subagent")
                     );
                 return new Transcript(true, agent, Get(payload, "id"), Get(payload, "cwd"));
             }
@@ -59,12 +48,7 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
         return new Transcript(false, agent, "", "");
     }
 
-    public bool TryRead(
-        ReadOnlySequence<byte> line,
-        long number,
-        bool includeAgents,
-        out TranscriptMessage message
-    )
+    public bool TryRead(ReadOnlySequence<byte> line, long number, bool includeAgents, out TranscriptMessage message)
     {
         message = TranscriptMessage.Empty;
         if (Agent && !includeAgents)
@@ -241,16 +225,12 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     /// </summary>
     internal static bool ImportedToolRecord(string body)
     {
-        return body.StartsWith("[external_agent_tool_call", StringComparison.Ordinal)
-            || body.StartsWith("[external_agent_tool_result", StringComparison.Ordinal);
+        return body.StartsWith("[external_agent_tool_call", StringComparison.Ordinal) || body.StartsWith("[external_agent_tool_result", StringComparison.Ordinal);
     }
 
     private static string Get(JsonElement element, string name)
     {
-        return
-            element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(name, out var value)
-            && value.ValueKind == JsonValueKind.String
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
     }

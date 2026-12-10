@@ -8,11 +8,7 @@ internal static class Jsonl
     private const int MaxLineBytes = 1 << 26;
     internal static readonly StreamPipeReaderOptions Options = new(bufferSize: 1 << 16, leaveOpen: true);
 
-    public static (long Bytes, long Lines) Read(
-        Stream stream,
-        Func<ReadOnlySequence<byte>, long, bool> readLine,
-        long maxBytes = long.MaxValue
-    )
+    public static (long Bytes, long Lines) Read(Stream stream, Func<ReadOnlySequence<byte>, long, bool> readLine, long maxBytes = long.MaxValue)
     {
         return ReadStream(stream, readLine, MaxLineBytes, includeFinalLine: false, acceptCr: false, stopOnOversized: false, maxBytes);
     }

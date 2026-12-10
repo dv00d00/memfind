@@ -13,7 +13,8 @@ internal static class TensorSteps
     /// </summary>
     public static void Softmax(Span<float> scores)
     {
-        TensorPrimitives.Subtract(scores, TensorPrimitives.Max(scores), scores);
+        var maximum = TensorPrimitives.Max(scores);
+        TensorPrimitives.Subtract(scores, maximum, scores);
         TensorPrimitives.SoftMax(scores, scores);
     }
 
@@ -35,7 +36,10 @@ internal static class TensorSteps
         for (var i = 0; i < count; i += 8)
         {
             var gateValue = Vector256.LoadUnsafe(ref gateStart, (nuint)i);
-            Vector256.StoreUnsafe(twiceAlpha * System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(gamma * gateValue * gateValue, gateValue, gateValue), ref scratchStart, (nuint)i);
+            var gammaSquared = gamma * gateValue * gateValue;
+            var cubic = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(gammaSquared, gateValue, gateValue);
+            var sigmoidArgument = twiceAlpha * cubic;
+            Vector256.StoreUnsafe(sigmoidArgument, ref scratchStart, (nuint)i);
         }
 
         TensorPrimitives.Sigmoid(scratch, scratch);
@@ -47,7 +51,9 @@ internal static class TensorSteps
             {
                 var gateValue = Vector256.LoadUnsafe(ref gateStart, (nuint)(r * 16 + i));
                 var sigmoid = Vector256.LoadUnsafe(ref scratchStart, (nuint)(r * 16 + i));
-                Vector256.StoreUnsafe(gateValue * sigmoid * Vector256.LoadUnsafe(ref upStart, (nuint)i), ref upStart, (nuint)i);
+                var upValue = Vector256.LoadUnsafe(ref upStart, (nuint)i);
+                var product = gateValue * sigmoid * upValue;
+                Vector256.StoreUnsafe(product, ref upStart, (nuint)i);
             }
         }
     }
@@ -56,7 +62,9 @@ internal static class TensorSteps
     public static float[] L2(ReadOnlySpan<float> row, float epsilon)
     {
         var result = new float[row.Length];
-        TensorPrimitives.Multiply(row, 1f / MathF.Sqrt(TensorPrimitives.SumOfSquares(row) + epsilon), result);
+        var sumOfSquares = TensorPrimitives.SumOfSquares(row);
+        var inverseNorm = 1f / MathF.Sqrt(sumOfSquares + epsilon);
+        TensorPrimitives.Multiply(row, inverseNorm, result);
         return result;
     }
 }

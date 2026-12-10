@@ -40,10 +40,12 @@ internal sealed class OnnxGraph
                     g.Initializers[t.Name] = t;
                     break;
                 case 11:
-                    g.Inputs.Add(Proto.Name(f.Bytes));
+                    var input = Proto.Name(f.Bytes);
+                    g.Inputs.Add(input);
                     break;
                 case 12:
-                    g.Outputs.Add(Proto.Name(f.Bytes));
+                    var output = Proto.Name(f.Bytes);
+                    g.Outputs.Add(output);
                     break;
             }
         }

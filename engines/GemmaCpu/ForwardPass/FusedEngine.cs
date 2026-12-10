@@ -48,37 +48,50 @@ internal sealed class FusedEngine : IDisposable
     private readonly Workers _workers;
     private readonly int _threads;
     private readonly SpinBarrier _barrier;
-    private readonly Action<int> _embedTokens, _projectQueryKeyValue, _attend, _projectAttention, _gateUp, _projectDown, _poolAndProject;
+    private readonly Action<int> _embedTokens;
+    private readonly Action<int> _projectQueryKeyValue;
+    private readonly Action<int> _attend;
+    private readonly Action<int> _projectAttention;
+    private readonly Action<int> _gateUp;
+    private readonly Action<int> _projectDown;
+    private readonly Action<int> _poolAndProject;
     private bool _disposed;
 
     // Activations, sized for _capacity tokens; rows are tokens.
     private int _capacity;
-    private float[] _hidden = [];         // x, [tokens, 768]
-    private float[] _normed = [];         // h = rms_norm(x), [tokens, 768]; the left matrix of q/k/v and gate/up
-    private float[] _rowSums = [];        // the sum of each row of the next product's left matrix
-    private float[] _queries = [];        // q, [tokens * 3, 256]
-    private float[] _keys = [];           // k, [tokens, 256]
+    private float[] _hidden = []; // x, [tokens, 768]
+    private float[] _normed = []; // h = rms_norm(x), [tokens, 768]; the left matrix of q/k/v and gate/up
+    private float[] _rowSums = []; // the sum of each row of the next product's left matrix
+    private float[] _queries = []; // q, [tokens * 3, 256]
+    private float[] _keys = []; // k, [tokens, 256]
     private float[] _keysTransposed = []; // k.T, [256, padded tokens + 16]
-    private float[] _values = [];         // v, [tokens, ValueStride]
-    private float[] _scores = [];         // per worker: softmax(q @ k.T / 16) for AttentionGroup tiles of 6 query rows
-    private float[] _attention = [];      // a, [tokens * 3, 256]
-    private float[] _blockOutput = [];    // a @ Wo, then f, [tokens, 768]; each is normed into x right after
-    private float[] _gate = [];           // per worker: h @ Wgate for one 16-column block, [tokens, 16]
-    private float[] _up = [];             // h @ Wup, then gelu_tanh(gate) * up in place, [tokens, 1152]
-    private float[] _scratch = [];        // per worker: 1152 floats for TensorSteps.GeluMulTile
-    private readonly float[] _pooled = new float[Hidden];      // p
-    private readonly float[] _expanded = new float[DenseDim];  // p @ G
-    private readonly float[] _projected = new float[Hidden];   // e = (p @ G) @ F
+    private float[] _values = []; // v, [tokens, ValueStride]
+    private float[] _scores = []; // per worker: softmax(q @ k.T / 16) for AttentionGroup tiles of 6 query rows
+    private float[] _attention = []; // a, [tokens * 3, 256]
+    private float[] _blockOutput = []; // a @ Wo, then f, [tokens, 768]; each is normed into x right after
+    private float[] _gate = []; // per worker: h @ Wgate for one 16-column block, [tokens, 16]
+    private float[] _up = []; // h @ Wup, then gelu_tanh(gate) * up in place, [tokens, 1152]
+    private float[] _scratch = []; // per worker: 1152 floats for TensorSteps.GeluMulTile
+    private readonly float[] _pooled = new float[Hidden]; // p
+    private readonly float[] _expanded = new float[DenseDim]; // p @ G
+    private readonly float[] _projected = new float[Hidden]; // e = (p @ G) @ F
 
     // The running pass.
     private int[] _ids = [];
-    private int _tokens, _paddedTokens, _scoreStride; // _paddedTokens: rounded up to 16; _scoreStride = that + 16, the row stride of k.T and scores
+    private int _tokens;
+    private int _paddedTokens; // rounded up to 16
+    private int _scoreStride; // _paddedTokens + 16, the row stride of k.T and scores
     private float _poolScale;
     private Layer _layer = null!;
-    private NormWeight _inputNorm, _nextNorm;
+    private NormWeight _inputNorm;
+    private NormWeight _nextNorm;
     private readonly Projection[] _queryKeyValue = new Projection[3];
-    private Projection _attentionOutput, _gateProjection, _upProjection, _downProjection;
-    private readonly Projection _dense1, _dense2;
+    private Projection _attentionOutput;
+    private Projection _gateProjection;
+    private Projection _upProjection;
+    private Projection _downProjection;
+    private readonly Projection _dense1;
+    private readonly Projection _dense2;
     private readonly Projection[] _next = new Projection[3]; // the next region's matrices, for Lookahead
     private int _nextCount;
 
@@ -172,7 +185,10 @@ internal sealed class FusedEngine : IDisposable
             if (i + 1 < LayerCount)
             {
                 var next = _model.Layers[i + 1];
-                Next(new Projection(next.Query, null, 0), new Projection(next.Key, null, 0), new Projection(next.Value, null, 0));
+                var nextQuery = new Projection(next.Query, null, 0);
+                var nextKey = new Projection(next.Key, null, 0);
+                var nextValue = new Projection(next.Value, null, 0);
+                Next(nextQuery, nextKey, nextValue);
             }
             else
             {
@@ -215,10 +231,14 @@ internal sealed class FusedEngine : IDisposable
             ref var hiddenStart = ref MemoryMarshal.GetReference(hidden);
             for (var c = 0; c < Hidden; c += 8)
             {
-                Vector256.StoreUnsafe(Fma.MultiplyAdd(Kernels.ToFloat(ref Unsafe.Add(ref rowStart, c)), multiplier, addend), ref hiddenStart, (nuint)c);
+                ref var entry = ref Unsafe.Add(ref rowStart, c);
+                var quantized = Kernels.ToFloat(ref entry);
+                var embedding = Fma.MultiplyAdd(quantized, multiplier, addend);
+                Vector256.StoreUnsafe(embedding, ref hiddenStart, (nuint)c);
             }
 
-            _rowSums[r] = Norm(hidden, _normed.AsSpan(r * Hidden, Hidden), inputNorm, _model.Epsilon);
+            var normed = _normed.AsSpan(r * Hidden, Hidden);
+            _rowSums[r] = Norm(hidden, normed, inputNorm, _model.Epsilon);
         }
     }
 
@@ -245,7 +265,8 @@ internal sealed class FusedEngine : IDisposable
         {
             if (u < tokens * Heads)
             {
-                NormRope(_queries.AsSpan(u * HeadDim, HeadDim), queryNorm, cos, sin, u / Heads);
+                var query = _queries.AsSpan(u * HeadDim, HeadDim);
+                NormRope(query, queryNorm, cos, sin, u / Heads);
             }
             else
             {
@@ -262,7 +283,8 @@ internal sealed class FusedEngine : IDisposable
         _barrier.Wait();
 
         var rows = tokens * Heads;
-        var (firstTile, endTile) = Workers.Split(Kernels.Tiles(rows), worker, _threads);
+        var tiles = Kernels.Tiles(rows);
+        var (firstTile, endTile) = Workers.Split(tiles, worker, _threads);
         var lookahead = new Lookahead();
         lookahead.Init(_next, _nextCount, worker, _threads);
         var step = (lookahead.Rows + (endTile - firstTile) - 1) / Math.Max(1, endTile - firstTile);
@@ -282,14 +304,17 @@ internal sealed class FusedEngine : IDisposable
                 for (var tile = group; tile < groupEnd; tile++)
                 {
                     var (start, count) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(_queries.AsSpan(start * HeadDim), HeadDim, keysTransposed[(block * 4)..], stride * 4, HeadDim,
-                        scores[((start - first) * stride + block)..], stride, queryKey, count);
+                    var queriesTile = _queries.AsSpan(start * HeadDim);
+                    var keysBlock = keysTransposed[(block * 4)..];
+                    var scoresTile = scores[((start - first) * stride + block)..];
+                    Kernels.Block<FloatPanel, No, Plain>(queriesTile, HeadDim, keysBlock, stride * 4, HeadDim, scoresTile, stride, queryKey, count);
                 }
             }
 
             for (var r = first; r < lastStart + lastRows; r++)
             {
-                Softmax(scores.Slice((r - first) * stride, tokens));
+                var scoresRow = scores.Slice((r - first) * stride, tokens);
+                Softmax(scoresRow);
             }
 
             for (var block = 0; block < HeadDim; block += 16)
@@ -297,8 +322,10 @@ internal sealed class FusedEngine : IDisposable
                 for (var tile = group; tile < groupEnd; tile++)
                 {
                     var (start, count) = Kernels.TileAt(rows, tile);
-                    Kernels.Block<FloatPanel, No, Plain>(scores[((start - first) * stride)..], stride, values[(block * 4)..], ValueStride * 4, tokens,
-                        _attention.AsSpan(start * HeadDim + block), HeadDim, probabilityValue, count);
+                    var probabilitiesTile = scores[((start - first) * stride)..];
+                    var valuesBlock = values[(block * 4)..];
+                    var attentionTile = _attention.AsSpan(start * HeadDim + block);
+                    Kernels.Block<FloatPanel, No, Plain>(probabilitiesTile, stride, valuesBlock, ValueStride * 4, tokens, attentionTile, HeadDim, probabilityValue, count);
                 }
             }
 
@@ -312,14 +339,16 @@ internal sealed class FusedEngine : IDisposable
         var (rowFrom, rowTo) = Workers.Split(tokens, worker, _threads);
         for (var r = rowFrom; r < rowTo; r++)
         {
-            _rowSums[r] = RowSum(_attention.AsSpan(r * QDim, QDim));
+            var attentionRow = _attention.AsSpan(r * QDim, QDim);
+            _rowSums[r] = RowSum(attentionRow);
         }
     }
 
     /// <summary>x = x + rms_norm(a @ Wo); h = rms_norm(x) for the feed-forward.</summary>
     private void ProjectAttention(int worker)
     {
-        Products(worker, _attention, new ReadOnlySpan<Projection>(in _attentionOutput));
+        var projections = new ReadOnlySpan<Projection>(in _attentionOutput);
+        Products(worker, _attention, projections);
         _barrier.Wait();
         ResidualRows(worker, _layer.PostAttentionNorm, _layer.PreFeedForwardNorm);
     }
@@ -350,13 +379,15 @@ internal sealed class FusedEngine : IDisposable
                 var (start, rows) = Kernels.TileAt(tokens, tile);
                 gateEpilogue.RowSums = _rowSums.AsSpan(start);
                 var left = _normed.AsSpan(start * Hidden);
+                var gateBlock = gateData[(block * 16)..];
+                var gateTile = gate[(start * 16)..];
                 if (tile == 0)
                 {
-                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, gateData[(block * 16)..], Ffn, Hidden, gate[(start * 16)..], 16, gateEpilogue, rows);
+                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, gateBlock, Ffn, Hidden, gateTile, 16, gateEpilogue, rows);
                 }
                 else
                 {
-                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, gateData[(block * 16)..], Ffn, Hidden, gate[(start * 16)..], 16, gateEpilogue, rows);
+                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, gateBlock, Ffn, Hidden, gateTile, 16, gateEpilogue, rows);
                 }
 
                 lookahead.Step(step);
@@ -368,16 +399,18 @@ internal sealed class FusedEngine : IDisposable
                 upEpilogue.RowSums = _rowSums.AsSpan(start);
                 var left = _normed.AsSpan(start * Hidden);
                 var up = _up.AsSpan(start * Ffn + block * 16);
+                var upBlock = upData[(block * 16)..];
                 if (tile == 0)
                 {
-                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, upData[(block * 16)..], Ffn, Hidden, up, Ffn, upEpilogue, rows);
+                    Kernels.Block<Int8Panel, Yes, Affine>(left, Hidden, upBlock, Ffn, Hidden, up, Ffn, upEpilogue, rows);
                 }
                 else
                 {
-                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, upData[(block * 16)..], Ffn, Hidden, up, Ffn, upEpilogue, rows);
+                    Kernels.Block<Int8Panel, No, Affine>(left, Hidden, upBlock, Ffn, Hidden, up, Ffn, upEpilogue, rows);
                 }
 
-                GeluMul(worker, gate[(start * 16)..], up, rows);
+                var gateTile = gate[(start * 16)..];
+                GeluMul(worker, gateTile, up, rows);
                 lookahead.Step(step);
             }
         }
@@ -389,14 +422,16 @@ internal sealed class FusedEngine : IDisposable
         var (rowFrom, rowTo) = Workers.Split(tokens, worker, _threads);
         for (var r = rowFrom; r < rowTo; r++)
         {
-            _rowSums[r] = RowSum(_up.AsSpan(r * Ffn, Ffn));
+            var upRow = _up.AsSpan(r * Ffn, Ffn);
+            _rowSums[r] = RowSum(upRow);
         }
     }
 
     /// <summary>f = (gelu_tanh(h @ Wgate) * (h @ Wup)) @ Wdown; x = x + rms_norm(f); then the next layer's h = rms_norm(x), or the final norm.</summary>
     private void ProjectDown(int worker)
     {
-        Products(worker, _up, new ReadOnlySpan<Projection>(in _downProjection));
+        var projections = new ReadOnlySpan<Projection>(in _downProjection);
+        Products(worker, _up, projections);
         _barrier.Wait();
         ResidualRows(worker, _layer.PostFeedForwardNorm, _nextNorm);
     }
@@ -419,13 +454,16 @@ internal sealed class FusedEngine : IDisposable
                 acc += Vector256.LoadUnsafe(ref columnStart, (nuint)(r * Hidden));
             }
 
-            Vector256.StoreUnsafe(acc * scale, ref pooledStart, (nuint)c);
+            var mean = acc * scale;
+            Vector256.StoreUnsafe(mean, ref pooledStart, (nuint)c);
         }
 
         _barrier.Wait();
-        Single(worker, _pooled, Kernels.Sum(_pooled), _dense1);
+        var pooledSum = Kernels.Sum(_pooled);
+        Single(worker, _pooled, pooledSum, _dense1);
         _barrier.Wait();
-        Single(worker, _expanded, Kernels.Sum(_expanded), _dense2);
+        var expandedSum = Kernels.Sum(_expanded);
+        Single(worker, _expanded, expandedSum, _dense2);
     }
 
     // ---- shared pieces -------------------------------------------------------------------------------------
@@ -461,7 +499,8 @@ internal sealed class FusedEngine : IDisposable
             var depth = weight.Rows;
             var columns = weight.Columns;
             var outputStride = projection.OutputStride;
-            var weights = MemoryMarshal.AsBytes(weight.Data)[(block * 16)..];
+            var weightData = MemoryMarshal.AsBytes(weight.Data);
+            var weights = weightData[(block * 16)..];
             epilogue.Scale = weight.Scale;
             epilogue.ZeroPointScale = projection.ZeroPointScale;
             for (var tile = 0; tile < tiles; tile++)
@@ -469,13 +508,14 @@ internal sealed class FusedEngine : IDisposable
                 var (start, rows) = Kernels.TileAt(tokens, tile);
                 epilogue.RowSums = _rowSums.AsSpan(start);
                 var output = projection.Output.AsSpan(start * outputStride + block * 16);
+                var leftTile = left.AsSpan(start * depth);
                 if (tile == 0)
                 {
-                    Kernels.Block<Int8Panel, Yes, Affine>(left.AsSpan(start * depth), depth, weights, columns, depth, output, outputStride, epilogue, rows);
+                    Kernels.Block<Int8Panel, Yes, Affine>(leftTile, depth, weights, columns, depth, output, outputStride, epilogue, rows);
                 }
                 else
                 {
-                    Kernels.Block<Int8Panel, No, Affine>(left.AsSpan(start * depth), depth, weights, columns, depth, output, outputStride, epilogue, rows);
+                    Kernels.Block<Int8Panel, No, Affine>(leftTile, depth, weights, columns, depth, output, outputStride, epilogue, rows);
                 }
 
                 lookahead.Step(step);
@@ -490,12 +530,18 @@ internal sealed class FusedEngine : IDisposable
     {
         var weight = projection.Weight;
         var (from, to) = Workers.Split(projection.Blocks, worker, _threads);
-        var epilogue = new Epilogue { Scale = weight.Scale, ZeroPointScale = projection.ZeroPointScale, RowSums = new ReadOnlySpan<float>(in sum) };
+        var epilogue = new Epilogue
+        {
+            Scale = weight.Scale,
+            ZeroPointScale = projection.ZeroPointScale,
+            RowSums = new ReadOnlySpan<float>(in sum),
+        };
         var weights = MemoryMarshal.AsBytes(weight.Data);
         for (var block = from; block < to; block++)
         {
-            Kernels.Block<Int8Panel, Yes, Affine>(left, weight.Rows, weights[(block * 16)..], weight.Columns, weight.Rows,
-                projection.Output.AsSpan(block * 16), weight.Columns, epilogue, 1);
+            var weightsBlock = weights[(block * 16)..];
+            var outputBlock = projection.Output.AsSpan(block * 16);
+            Kernels.Block<Int8Panel, Yes, Affine>(left, weight.Rows, weightsBlock, weight.Columns, weight.Rows, outputBlock, weight.Columns, epilogue, 1);
         }
     }
 
@@ -511,13 +557,15 @@ internal sealed class FusedEngine : IDisposable
             var hidden = _hidden.AsSpan(r * Hidden, Hidden);
             var output = _blockOutput.AsSpan(r * Hidden, Hidden);
             Residual(hidden, output, postWeight, epsilon);
-            _rowSums[r] = Norm(hidden, _normed.AsSpan(r * Hidden, Hidden), nextWeight, epsilon);
+            var normed = _normed.AsSpan(r * Hidden, Hidden);
+            _rowSums[r] = Norm(hidden, normed, nextWeight, epsilon);
         }
     }
 
     private void GeluMul(int worker, ReadOnlySpan<float> gate, Span<float> up, int rows)
     {
-        TensorSteps.GeluMulTile(gate, up, Ffn, rows, _scratch.AsSpan(worker * Ffn, Ffn));
+        var scratch = _scratch.AsSpan(worker * Ffn, Ffn);
+        TensorSteps.GeluMulTile(gate, up, Ffn, rows, scratch);
     }
 
     private static float RowSum(ReadOnlySpan<float> row) => TensorSteps.Sum(row);
@@ -533,10 +581,14 @@ internal sealed class FusedEngine : IDisposable
         ref var hiddenStart = ref MemoryMarshal.GetReference(hidden);
         ref var rowStart = ref MemoryMarshal.GetReference(row);
         ref var weightStart = ref MemoryMarshal.GetReference(weight);
-        var inverse = Vector256.Create(InverseRms(row, epsilon));
+        var inverseRms = InverseRms(row, epsilon);
+        var inverse = Vector256.Create(inverseRms);
         for (var c = 0; c < length; c += 8)
         {
-            var value = Fma.MultiplyAdd(Vector256.LoadUnsafe(ref rowStart, (nuint)c) * inverse, Vector256.LoadUnsafe(ref weightStart, (nuint)c), Vector256.LoadUnsafe(ref hiddenStart, (nuint)c));
+            var normalized = Vector256.LoadUnsafe(ref rowStart, (nuint)c) * inverse;
+            var weightValue = Vector256.LoadUnsafe(ref weightStart, (nuint)c);
+            var hiddenValue = Vector256.LoadUnsafe(ref hiddenStart, (nuint)c);
+            var value = Fma.MultiplyAdd(normalized, weightValue, hiddenValue);
             Vector256.StoreUnsafe(value, ref hiddenStart, (nuint)c);
         }
     }
@@ -555,7 +607,9 @@ internal sealed class FusedEngine : IDisposable
             acc1 = Fma.MultiplyAdd(value1, value1, acc1);
         }
 
-        return 1f / MathF.Sqrt(Vector256.Sum(acc0 + acc1) / row.Length + epsilon);
+        var squares = acc0 + acc1;
+        var meanSquare = Vector256.Sum(squares) / row.Length;
+        return 1f / MathF.Sqrt(meanSquare + epsilon);
     }
 
     /// <summary>normed = row * inverseRms(row) * weight; returns the sum of normed.</summary>
@@ -567,7 +621,8 @@ internal sealed class FusedEngine : IDisposable
         ref var rowStart = ref MemoryMarshal.GetReference(row);
         ref var normedStart = ref MemoryMarshal.GetReference(normed);
         ref var weightStart = ref MemoryMarshal.GetReference(weight);
-        var inverse = Vector256.Create(InverseRms(row, epsilon));
+        var inverseRms = InverseRms(row, epsilon);
+        var inverse = Vector256.Create(inverseRms);
         var sum = Vector256<float>.Zero;
         for (var c = 0; c < length; c += 8)
         {
@@ -586,7 +641,8 @@ internal sealed class FusedEngine : IDisposable
         weight = weight[..HeadDim];
         var cosRow = cos.Data.Slice(position * HalfDim, HalfDim);
         var sinRow = sin.Data.Slice(position * HalfDim, HalfDim);
-        var inverse = Vector256.Create(InverseRms(head, _model.Epsilon));
+        var inverseRms = InverseRms(head, _model.Epsilon);
+        var inverse = Vector256.Create(inverseRms);
         ref var headStart = ref MemoryMarshal.GetReference(head);
         ref var weightStart = ref MemoryMarshal.GetReference(weight);
         ref var cosStart = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(cosRow));
@@ -599,10 +655,16 @@ internal sealed class FusedEngine : IDisposable
         {
             var first = Vector256.LoadUnsafe(ref headStart, (nuint)i) * inverse * Vector256.LoadUnsafe(ref weightStart, (nuint)i);
             var second = Vector256.LoadUnsafe(ref headStart, (nuint)(i + HalfDim)) * inverse * Vector256.LoadUnsafe(ref weightStart, (nuint)(i + HalfDim));
-            var cosine = (Kernels.ToFloat(ref Unsafe.Add(ref cosStart, i)) - cosZeroPoint) * cosScale;
-            var sine = (Kernels.ToFloat(ref Unsafe.Add(ref sinStart, i)) - sinZeroPoint) * sinScale;
-            Vector256.StoreUnsafe(first * cosine - second * sine, ref headStart, (nuint)i);
-            Vector256.StoreUnsafe(second * cosine + first * sine, ref headStart, (nuint)(i + HalfDim));
+            ref var cosEntry = ref Unsafe.Add(ref cosStart, i);
+            var quantizedCos = Kernels.ToFloat(ref cosEntry);
+            var cosine = (quantizedCos - cosZeroPoint) * cosScale;
+            ref var sinEntry = ref Unsafe.Add(ref sinStart, i);
+            var quantizedSin = Kernels.ToFloat(ref sinEntry);
+            var sine = (quantizedSin - sinZeroPoint) * sinScale;
+            var rotatedFirst = first * cosine - second * sine;
+            Vector256.StoreUnsafe(rotatedFirst, ref headStart, (nuint)i);
+            var rotatedSecond = second * cosine + first * sine;
+            Vector256.StoreUnsafe(rotatedSecond, ref headStart, (nuint)(i + HalfDim));
         }
     }
 

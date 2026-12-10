@@ -24,8 +24,7 @@ public sealed class GemmaCpuEngine : IDisposable
         _engine = engine;
     }
 
-    public static bool IsSupported =>
-        RuntimeInformation.ProcessArchitecture == Architecture.X64 && Avx2.IsSupported && Fma.IsSupported;
+    public static bool IsSupported => RuntimeInformation.ProcessArchitecture == Architecture.X64 && Avx2.IsSupported && Fma.IsSupported;
 
     public int Dim => GemmaModel.Hidden;
 
@@ -40,7 +39,8 @@ public sealed class GemmaCpuEngine : IDisposable
         var model = GemmaModel.Load(onnxPath);
         try
         {
-            return new GemmaCpuEngine(model, new FusedEngine(model, threads));
+            var engine = new FusedEngine(model, threads);
+            return new GemmaCpuEngine(model, engine);
         }
         catch
         {
@@ -73,7 +73,8 @@ public sealed class GemmaCpuEngine : IDisposable
         var mask = _engine.Pool.PinCaller();
         try
         {
-            return _engine.Embed(ids.ToArray());
+            var tokenIds = ids.ToArray();
+            return _engine.Embed(tokenIds);
         }
         finally
         {

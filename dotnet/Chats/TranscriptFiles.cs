@@ -20,10 +20,7 @@ internal static class TranscriptFiles
     {
         foreach (var file in Directory.EnumerateFiles(dir))
         {
-            if (
-                file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
-                || IsCompressed(file)
-            )
+            if (file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || IsCompressed(file))
             {
                 files.Add(file);
             }
@@ -59,14 +56,7 @@ internal static class TranscriptFiles
 
     public static Stream Open(string path)
     {
-        var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite,
-            1 << 20,
-            FileOptions.SequentialScan | FileOptions.Asynchronous
-        );
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20, FileOptions.SequentialScan | FileOptions.Asynchronous);
         if (!IsCompressed(path))
         {
             return stream;

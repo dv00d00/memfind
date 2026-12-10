@@ -7,15 +7,7 @@ internal static class TranscriptIndexing
 {
     private const int PreviewChars = 300;
 
-    public static ParseResult ParseFile(
-        string path,
-        string relative,
-        long from,
-        long fromLine,
-        Embedder? embedder,
-        bool includeAgents,
-        long to = long.MaxValue
-    )
+    public static ParseResult ParseFile(string path, string relative, long from, long fromLine, Embedder? embedder, bool includeAgents, long to = long.MaxValue)
     {
         var result = new ParseResult { Consumed = from };
         var transcript = Transcript.Inspect(path);
@@ -51,15 +43,7 @@ internal static class TranscriptIndexing
         return result;
     }
 
-    private static void ReadLine(
-        ReadOnlySequence<byte> line,
-        string relative,
-        long number,
-        bool includeAgents,
-        Embedder? embedder,
-        ParseResult result,
-        Transcript transcript
-    )
+    private static void ReadLine(ReadOnlySequence<byte> line, string relative, long number, bool includeAgents, Embedder? embedder, ParseResult result, Transcript transcript)
     {
         if (!transcript.TryRead(line, number, includeAgents, out var message))
         {
@@ -84,12 +68,7 @@ internal static class TranscriptIndexing
                     Line = number,
                     Chunk = i,
                     Preview = chunk.Length <= PreviewChars ? chunk : chunk[..PreviewChars],
-                    Tokens = embedder is null
-                        ? []
-                        : embedder.Encode(
-                            embedder.Spec.DocPrefix + chunk,
-                            embedder.Spec.ChatMaxTokens
-                        ),
+                    Tokens = embedder is null ? [] : embedder.Encode(embedder.Spec.DocPrefix + chunk, embedder.Spec.ChatMaxTokens),
                     Text = chunk,
                 }
             );

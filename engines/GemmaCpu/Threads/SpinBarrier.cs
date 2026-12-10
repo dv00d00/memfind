@@ -9,9 +9,14 @@ namespace GemmaCpu.Threads;
 [StructLayout(LayoutKind.Explicit, Size = 256)]
 internal sealed class SpinBarrier
 {
-    [FieldOffset(64)] private int _arrived;
-    [FieldOffset(128)] private int _generation;
-    [FieldOffset(192)] private readonly int _count;
+    [FieldOffset(64)]
+    private int _arrived;
+
+    [FieldOffset(128)]
+    private int _generation;
+
+    [FieldOffset(192)]
+    private readonly int _count;
 
     public SpinBarrier(int count)
     {

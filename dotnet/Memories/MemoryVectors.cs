@@ -10,8 +10,7 @@ internal static class MemoryVectors
 
     public static bool Ready(SqliteConnection db, ModelSpec spec)
     {
-        return SearchDatabase.HasModel(db, spec)
-            && (long)Db.Scalar(db, "SELECT EXISTS (SELECT 1 FROM memories)")! != 0;
+        return SearchDatabase.HasModel(db, spec) && (long)Db.Scalar(db, "SELECT EXISTS (SELECT 1 FROM memories)")! != 0;
     }
 
     public static (int Count, string Model, long VectorBytes) Stats(SqliteConnection db, ModelSpec spec)
@@ -34,7 +33,12 @@ internal static class MemoryVectors
             return null;
         }
 
-        var index = new IndexFile { Model = spec.Name, Dim = spec.Dim, BuiltAt = built };
+        var index = new IndexFile
+        {
+            Model = spec.Name,
+            Dim = spec.Dim,
+            BuiltAt = built,
+        };
         using var command = Db.Command(db, $"SELECT {ItemColumns}, m.vec FROM memories AS m ORDER BY m.id");
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -51,12 +55,7 @@ internal static class MemoryVectors
     ///     Replaces every memory; with <paramref name="text" /> (one title and body per item) the full text is rewritten
     ///     in the same transaction, keyed by the new rows.
     /// </summary>
-    public static void Replace(
-        SqliteConnection db,
-        ModelSpec spec,
-        IndexFile index,
-        IReadOnlyList<(string Title, string Body)>? text = null
-    )
+    public static void Replace(SqliteConnection db, ModelSpec spec, IndexFile index, IReadOnlyList<(string Title, string Body)>? text = null)
     {
         SqliteVectors.Initialize(db, "memories", "vec", spec.Dim);
         using var transaction = db.BeginTransaction();
@@ -70,9 +69,15 @@ internal static class MemoryVectors
             VALUES($file, $line, $ts, $theme, $title, $description, $hash, vector_as_i8($vec, $dimensions))
             RETURNING id
             """,
-            ("$dimensions", spec.Dim), ("$file", ""), ("$line", 0),
-            ("$ts", DBNull.Value), ("$theme", ""), ("$title", ""), ("$description", ""),
-            ("$hash", ""), ("$vec", Array.Empty<byte>())
+            ("$dimensions", spec.Dim),
+            ("$file", ""),
+            ("$line", 0),
+            ("$ts", DBNull.Value),
+            ("$theme", ""),
+            ("$title", ""),
+            ("$description", ""),
+            ("$hash", ""),
+            ("$vec", Array.Empty<byte>())
         );
         insert.Prepare();
         var ids = new List<long>(index.Items.Count);
@@ -138,9 +143,7 @@ internal static class MemoryVectors
         {
             File = reader.GetString(0),
             Line = reader.GetInt32(1),
-            Timestamp = reader.IsDBNull(2)
-                ? null
-                : DateTimeOffset.ParseExact(reader.GetString(2), "O", CultureInfo.InvariantCulture),
+            Timestamp = reader.IsDBNull(2) ? null : DateTimeOffset.ParseExact(reader.GetString(2), "O", CultureInfo.InvariantCulture),
             Theme = reader.GetString(3),
             Title = reader.GetString(4),
             Description = reader.GetString(5),
