@@ -13,6 +13,7 @@ public sealed class GemmaCpuEngine : IDisposable
 
     private readonly GemmaModel _model;
     private readonly FusedEngine _engine;
+    private bool _disposed;
 
     private GemmaCpuEngine(GemmaModel model, FusedEngine engine)
     {
@@ -46,13 +47,45 @@ public sealed class GemmaCpuEngine : IDisposable
     }
 
     /// <summary>The L2-normalised sentence embedding of <paramref name="ids" />, as the graph's sentence_embedding.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    ///     <paramref name="ids" /> is empty or longer than <see cref="GemmaModel.MaxPositions" />, or holds an id outside [0, <see cref="GemmaModel.Vocab" />).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The engine is disposed.</exception>
     public float[] Embed(ReadOnlySpan<int> ids)
     {
-        return _engine.Embed(ids.ToArray());
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (ids.Length < 1 || ids.Length > GemmaModel.MaxPositions)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ids), ids.Length, $"the length must be in [1, {GemmaModel.MaxPositions}]");
+        }
+
+        foreach (var id in ids)
+        {
+            if ((uint)id >= GemmaModel.Vocab)
+            {
+                throw new ArgumentOutOfRangeException(nameof(ids), id, $"ids must be in [0, {GemmaModel.Vocab})");
+            }
+        }
+
+        var mask = _engine.Pool.PinCaller();
+        try
+        {
+            return _engine.Embed(ids.ToArray());
+        }
+        finally
+        {
+            Workers.RestoreCaller(mask);
+        }
     }
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _engine.Dispose();
         _model.Dispose();
     }

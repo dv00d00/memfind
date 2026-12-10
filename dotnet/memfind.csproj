@@ -20,7 +20,9 @@
       >1.23.2</OnnxRuntimeVersion>
   </PropertyGroup>
   <!-- The GemmaCpu engine's AVX2 and FMA code throws PlatformNotSupportedException under NativeAOT's default x64 instruction set. -->
-  <PropertyGroup Condition="$(RuntimeIdentifier.EndsWith('-x64'))">
+  <PropertyGroup
+    Condition="$(RuntimeIdentifier.EndsWith('-x64')) Or ('$(RuntimeIdentifier)' == '' And $(NETCoreSdkRuntimeIdentifier.EndsWith('-x64')))"
+  >
     <IlcInstructionSet>x86-64-v3</IlcInstructionSet>
   </PropertyGroup>
 

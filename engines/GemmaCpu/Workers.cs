@@ -20,7 +20,7 @@ internal sealed unsafe class Workers : IDisposable
     private nint _ctx;
     private volatile bool _stop;
     private readonly int _cpu0;
-    private int _pinnedCaller = -1;
+    private bool _disposed;
 
     public static readonly string PinMode = Environment.GetEnvironmentVariable("GEMMA_PIN") ?? "compact";
 
@@ -58,16 +58,27 @@ internal sealed unsafe class Workers : IDisposable
 
     public int Count => _count;
 
+    /// <summary>
+    ///     Pins the caller, which runs worker 0's share, for one forward pass; returns its previous affinity mask
+    ///     for <see cref="RestoreCaller" />, or 0 when the workers run unpinned.
+    /// </summary>
+    public nuint PinCaller()
+    {
+        // In memfind's host the caller is whichever pipe thread got the query, and it goes on to other work.
+        return _cpu0 >= 0 ? Topology.Pin(_cpu0) : 0;
+    }
+
+    public static void RestoreCaller(nuint mask)
+    {
+        if (mask != 0)
+        {
+            Topology.Restore(mask);
+        }
+    }
+
     /// <summary>Runs fn(ctx, i) for i in [0, Count) and returns when all are done. The caller runs i = 0.</summary>
     public void Run(delegate*<nint, int, void> fn, nint ctx)
     {
-        if (_cpu0 >= 0 && _pinnedCaller != Environment.CurrentManagedThreadId)
-        {
-            // The caller runs worker 0's share, and in memfind's host the caller is whichever pipe thread got the query.
-            Topology.Pin(_cpu0);
-            _pinnedCaller = Environment.CurrentManagedThreadId;
-        }
-
         if (_count == 1)
         {
             fn(ctx, 0);
@@ -131,6 +142,12 @@ internal sealed unsafe class Workers : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _stop = true;
         Interlocked.Increment(ref _generation);
         for (var i = 1; i < _count; i++)

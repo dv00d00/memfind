@@ -87,9 +87,15 @@ internal static unsafe partial class Topology
         return order.Take(n).ToArray();
     }
 
-    public static void Pin(int logical)
+    /// <summary>Pins the calling thread to one logical processor; returns its previous affinity mask, 0 on failure.</summary>
+    public static nuint Pin(int logical)
     {
-        SetThreadAffinityMask(GetCurrentThread(), (nuint)(1UL << logical));
+        return SetThreadAffinityMask(GetCurrentThread(), (nuint)(1UL << logical));
+    }
+
+    public static void Restore(nuint mask)
+    {
+        SetThreadAffinityMask(GetCurrentThread(), mask);
     }
 
     [LibraryImport("kernel32.dll", SetLastError = true)]

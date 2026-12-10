@@ -217,9 +217,21 @@ internal sealed unsafe class FusedEngine : IDisposable
     private readonly Workers _w;
     private readonly Job* _j;
     private int _capacity;
+    private bool _disposed;
 
     public FusedEngine(GemmaModel m, int threads)
     {
+        if (AttnGroup < 1)
+        {
+            throw new ArgumentException($"GEMMA_ATTN_GROUP is {AttnGroup}; it must be at least 1");
+        }
+
+        var bs = Int8Kernels.BlockSize;
+        if (bs < 32 || bs % 32 != 0 || Hidden % bs != 0 || Ffn % bs != 0)
+        {
+            throw new ArgumentException($"GEMMA_QBLOCK is {bs}; it must be a multiple of 32 that divides {Hidden} and {Ffn}");
+        }
+
         _m = m;
         _w = new Workers(threads);
         _j = (Job*)NativeMemory.AlignedAlloc((nuint)sizeof(Job), 64);
@@ -280,45 +292,90 @@ internal sealed unsafe class FusedEngine : IDisposable
             return;
         }
 
-        Free();
-        _capacity = s;
         var pad = (s + 15) & ~15;
-        var j = _j;
-        j->H = Alloc(s * Hidden);
-        j->X = Alloc(s * Ffn);
-        j->RowSum = Alloc(s);
-        j->Q = Alloc(s * QDim);
-        j->K = Alloc(s * KvDim);
-        j->Kt = Alloc(KvDim * (pad + 16));
-        j->V = Alloc(s * VLd);
-        j->Attn = Alloc(s * QDim);
-        j->D = Alloc(s * Hidden);
-        j->Act = Alloc(s * Ffn);
-        j->Scores = Alloc(j->T * AttnGroup * 6 * (pad + 16));
-        j->GateTiles = Alloc(j->T * s * 16);
-        j->Ids = (int*)NativeMemory.AlignedAlloc((nuint)(s * 4), 64);
-        j->XQ = (sbyte*)NativeMemory.AlignedAlloc((nuint)(s * QLd), 64);
-        j->XD = Alloc(s * DLd);
-        j->Pack = (sbyte*)NativeMemory.AlignedAlloc((nuint)(j->T * PackBytes), 64);
-        j->Acc = Alloc(j->T * 64);
-        j->Tmp = Alloc(j->T * Ffn);
-        j->XS = (short*)NativeMemory.AlignedAlloc((nuint)(s * QLd * 2), 64);
-        j->XScale = Alloc(s);
-        j->Pack16 = (short*)NativeMemory.AlignedAlloc((nuint)(j->T * Ffn * 32), 64);
+        var fresh = default(Job);
+        fresh.T = _j->T;
+        var j = &fresh;
+        try
+        {
+            j->H = Alloc(s * Hidden);
+            j->X = Alloc(s * Ffn);
+            j->RowSum = Alloc(s);
+            j->Q = Alloc(s * QDim);
+            j->K = Alloc(s * KvDim);
+            j->Kt = Alloc(KvDim * (pad + 16));
+            j->V = Alloc(s * VLd);
+            j->Attn = Alloc(s * QDim);
+            j->D = Alloc(s * Hidden);
+            j->Act = Alloc(s * Ffn);
+            j->Scores = Alloc(j->T * AttnGroup * 6 * (pad + 16));
+            j->GateTiles = Alloc(j->T * s * 16);
+            j->Ids = (int*)NativeMemory.AlignedAlloc((nuint)(s * 4), 64);
+            j->XQ = (sbyte*)NativeMemory.AlignedAlloc((nuint)(s * QLd), 64);
+            j->XD = Alloc(s * DLd);
+            j->Pack = (sbyte*)NativeMemory.AlignedAlloc((nuint)(j->T * PackBytes), 64);
+            j->Acc = Alloc(j->T * 64);
+            j->Tmp = Alloc(j->T * Ffn);
+            j->XS = (short*)NativeMemory.AlignedAlloc((nuint)(s * QLd * 2), 64);
+            j->XScale = Alloc(s);
+            j->Pack16 = (short*)NativeMemory.AlignedAlloc((nuint)(j->T * Ffn * 32), 64);
+        }
+        catch
+        {
+            Free(j);
+            throw;
+        }
+
+        Free(_j);
+        var job = _j;
+        job->H = j->H;
+        job->X = j->X;
+        job->RowSum = j->RowSum;
+        job->Q = j->Q;
+        job->K = j->K;
+        job->Kt = j->Kt;
+        job->V = j->V;
+        job->Attn = j->Attn;
+        job->D = j->D;
+        job->Act = j->Act;
+        job->Scores = j->Scores;
+        job->GateTiles = j->GateTiles;
+        job->Ids = j->Ids;
+        job->XQ = j->XQ;
+        job->XD = j->XD;
+        job->Pack = j->Pack;
+        job->Acc = j->Acc;
+        job->Tmp = j->Tmp;
+        job->XS = j->XS;
+        job->XScale = j->XScale;
+        job->Pack16 = j->Pack16;
+        _capacity = s;
     }
 
-    private void Free()
+    /// <summary>Frees the scratch buffers of job; the ones never allocated are null.</summary>
+    private static void Free(Job* job)
     {
-        if (_capacity == 0)
-        {
-            return;
-        }
-
-        var j = _j;
-        foreach (var p in new[] { j->H, j->X, j->RowSum, j->Q, j->K, j->Kt, j->V, j->Attn, j->D, j->Act, j->Scores, j->GateTiles, (float*)j->Ids, (float*)j->XQ, j->XD, (float*)j->Pack, j->Acc, (float*)j->XS, j->XScale, (float*)j->Pack16, j->Tmp })
-        {
-            NativeMemory.AlignedFree(p);
-        }
+        NativeMemory.AlignedFree(job->H);
+        NativeMemory.AlignedFree(job->X);
+        NativeMemory.AlignedFree(job->RowSum);
+        NativeMemory.AlignedFree(job->Q);
+        NativeMemory.AlignedFree(job->K);
+        NativeMemory.AlignedFree(job->Kt);
+        NativeMemory.AlignedFree(job->V);
+        NativeMemory.AlignedFree(job->Attn);
+        NativeMemory.AlignedFree(job->D);
+        NativeMemory.AlignedFree(job->Act);
+        NativeMemory.AlignedFree(job->Scores);
+        NativeMemory.AlignedFree(job->GateTiles);
+        NativeMemory.AlignedFree(job->Ids);
+        NativeMemory.AlignedFree(job->XQ);
+        NativeMemory.AlignedFree(job->XD);
+        NativeMemory.AlignedFree(job->Pack);
+        NativeMemory.AlignedFree(job->Acc);
+        NativeMemory.AlignedFree(job->XS);
+        NativeMemory.AlignedFree(job->XScale);
+        NativeMemory.AlignedFree(job->Pack16);
+        NativeMemory.AlignedFree(job->Tmp);
     }
 
     public float[] Embed(int[] ids)
@@ -1104,8 +1161,14 @@ internal sealed unsafe class FusedEngine : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _w.Dispose();
-        Free();
+        Free(_j);
         NativeMemory.AlignedFree(_j->Pool);
         NativeMemory.AlignedFree(_j->D1.C);
         NativeMemory.AlignedFree(_j->D2.C);

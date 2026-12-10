@@ -61,6 +61,7 @@ internal sealed unsafe class GemmaModel : IDisposable
     private readonly MemoryMappedFile _file;
     private readonly MemoryMappedViewAccessor _view;
     private readonly byte* _base;
+    private bool _disposed;
     public readonly List<string> Checks = [];
 
     private GemmaModel(string onnxPath)
@@ -69,12 +70,23 @@ internal sealed unsafe class GemmaModel : IDisposable
         var location = g.Initializers.Values.First(t => t.Location != null).Location!;
         var dataPath = Path.Combine(Path.GetDirectoryName(onnxPath)!, location);
         _file = MemoryMappedFile.CreateFromFile(dataPath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
-        _view = _file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-        byte* mapped = null;
-        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref mapped);
-        _base = mapped + _view.PointerOffset;
-        var fileLength = new FileInfo(dataPath).Length;
+        try
+        {
+            _view = _file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            byte* mapped = null;
+            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref mapped);
+            _base = mapped + _view.PointerOffset;
+            Walk(g, location, new FileInfo(dataPath).Length);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
 
+    private void Walk(OnnxGraph g, string location, long fileLength)
+    {
         void Expect(bool ok, string what)
         {
             if (!ok)
@@ -89,7 +101,7 @@ internal sealed unsafe class GemmaModel : IDisposable
             Expect(t.Dims.SequenceEqual(dims), $"{t.Name} dims [{string.Join(",", t.Dims)}], expected [{string.Join(",", dims)}]");
             Expect(t.Location == location, $"{t.Name} is not in {location}");
             var size = t.Elements * (type == OnnxTensor.Float ? 4 : 1);
-            Expect(t.Length == size && t.Offset + t.Length <= fileLength, $"{t.Name} offset {t.Offset} length {t.Length}");
+            Expect(t.Length == size && t.Offset >= 0 && t.Offset <= fileLength - t.Length, $"{t.Name} offset {t.Offset} length {t.Length}");
             return _base + t.Offset;
         }
 
@@ -148,7 +160,7 @@ internal sealed unsafe class GemmaModel : IDisposable
 
         // Embedding: Gather(DequantizeLinear(table), input_ids) * constant.
         var gather = g.Node("/model/embed_tokens/Gather");
-        Expect(gather.Inputs[1] == "input_ids", "Gather reads input_ids");
+        Expect(gather.Op == "Gather" && gather.Inputs[1] == "input_ids", "Gather reads input_ids");
         var embedDq = g.Producers[gather.Inputs[0]];
         Expect(embedDq.Op == "DequantizeLinear", "token table is dequantized");
         Embed = new QMatrix
@@ -161,19 +173,22 @@ internal sealed unsafe class GemmaModel : IDisposable
             Name = "embed_tokens",
         };
         var embedMul = g.Node("/model/embed_tokens/Mul");
-        Expect(embedMul.Inputs[0] == gather.Outputs[0], "Mul scales the gathered rows");
+        Expect(embedMul.Op == "Mul" && embedMul.Inputs[0] == gather.Outputs[0], "Mul scales the gathered rows");
         EmbedScale = Constant(embedMul, 1);
         Checks.Add($"embed: int8 [{Vocab},{Hidden}] scale {Embed.Scale} zp {Embed.ZeroPoint}, times {EmbedScale}");
 
         // Positions: CumSum(attention_mask) - 1, so 0..S-1 for one unpadded sequence.
         var cumsum = g.Node("/model/dynamic_position_ids/CumSum");
-        Expect(cumsum.Inputs[0] == "attention_mask", "positions are a cumulative sum of the mask");
-        Expect(Constant(g.Node("/model/dynamic_position_ids/Sub"), 1) == 1, "positions start at 0");
+        Expect(cumsum.Op == "CumSum" && cumsum.Inputs[0] == "attention_mask", "positions are a cumulative sum of the mask");
+        var positionSub = g.Node("/model/dynamic_position_ids/Sub");
+        Expect(positionSub.Op == "Sub" && Constant(positionSub, 1) == 1, "positions start at 0");
 
         // Attention bias: (1 - mask) * -FLT_MAX, the same for every layer: no sliding window in the graph.
         var maskMul = g.Node("/model/attn_mask_reformat/Mul");
-        Expect(Constant(maskMul, 1) == float.MinValue, "padding bias is -FLT_MAX");
-        var bias = g.Node("/model/attn_mask_reformat/Expand").Outputs[0];
+        Expect(maskMul.Op == "Mul" && Constant(maskMul, 1) == float.MinValue, "padding bias is -FLT_MAX");
+        var expand = g.Node("/model/attn_mask_reformat/Expand");
+        Expect(expand.Op == "Expand", "padding bias is expanded");
+        var bias = expand.Outputs[0];
 
         var residual = embedMul.Outputs[0];
         var globals = new List<int>();
@@ -203,7 +218,7 @@ internal sealed unsafe class GemmaModel : IDisposable
             var kRope = g.Node($"{p}/attn/k_rotary/RotaryEmbedding");
             foreach (var r in new[] { qRope, kRope })
             {
-                Expect(r.IntAttr("interleaved") == 0 && r.IntAttr("rotary_embedding_dim") == 0, $"{r} rotates halves of the whole head");
+                Expect(r.Op == "RotaryEmbedding" && r.IntAttr("interleaved") == 0 && r.IntAttr("rotary_embedding_dim") == 0, $"{r} rotates halves of the whole head");
                 Expect(r.Inputs[1] == "/model/dynamic_position_ids/Slice/output_0", $"{r} uses the mask positions");
                 Expect(r.Inputs[2] == qRope.Inputs[2] && r.Inputs[3] == qRope.Inputs[3], $"{p} q and k share a cache");
             }
@@ -221,10 +236,16 @@ internal sealed unsafe class GemmaModel : IDisposable
             l.Sin = Table(qRope.Inputs[3]);
 
             var mha = g.Node($"{p}/attn/MultiHeadAttention");
-            Expect(mha.Inputs[0] == qRope.Outputs[0], $"{p} attention query is q rotary");
+            Expect(mha.Op == "MultiHeadAttention" && mha.Inputs[0] == qRope.Outputs[0], $"{p} attention query is q rotary");
             Expect(mha.Inputs[5] == bias, $"{p} attention uses the padding bias");
             Expect(mha.IntAttr("num_heads") == Heads, $"{p} heads");
-            AttentionScale = mha.FloatAttr("scale");
+            var scale = mha.FloatAttr("scale");
+            if (i == 0)
+            {
+                AttentionScale = scale;
+            }
+
+            Expect(scale == AttentionScale, $"{p} attention scale {scale}, layer 0 has {AttentionScale}");
             // K and V reach attention through repeat_kv (one kv head expanded to three).
             Expect(Upstream(g, mha.Inputs[1], kRope.Outputs[0]), $"{p} attention key is k rotary");
             Expect(Upstream(g, mha.Inputs[2], v.Outputs[0]), $"{p} attention value is v");
@@ -235,7 +256,7 @@ internal sealed unsafe class GemmaModel : IDisposable
             var postAttn = g.Node($"{p}/post_attention_layernorm/LayerNorm");
             l.PostAttentionNorm = Norm(postAttn, o.Outputs[0], Hidden);
             var add1 = g.Node($"{p}/Add_1");
-            Expect(add1.Inputs.ToHashSet().SetEquals([residual, postAttn.Outputs[0]]), $"{p} Add_1 is the attention residual");
+            Expect(add1.Op == "Add" && add1.Inputs.ToHashSet().SetEquals([residual, postAttn.Outputs[0]]), $"{p} Add_1 is the attention residual");
 
             var preFf = g.Node($"{p}/pre_feedforward_layernorm/LayerNorm");
             l.PreFeedForwardNorm = Norm(preFf, add1.Outputs[0], Hidden);
@@ -247,14 +268,14 @@ internal sealed unsafe class GemmaModel : IDisposable
             var gelu = g.Node($"{p}/mlp/act_fn/FastGelu");
             Expect(gelu.Op == "Gelu" && gelu.StringAttr("approximate") == "tanh" && gelu.Inputs[0] == gate.Outputs[0], $"{p} tanh Gelu of gate");
             var mul = g.Node($"{p}/mlp/Mul");
-            Expect(mul.Inputs.ToHashSet().SetEquals([gelu.Outputs[0], up.Outputs[0]]), $"{p} Gelu(gate) * up");
+            Expect(mul.Op == "Mul" && mul.Inputs.ToHashSet().SetEquals([gelu.Outputs[0], up.Outputs[0]]), $"{p} Gelu(gate) * up");
             var down = g.Node($"{p}/mlp/down_proj/MatMul");
             Expect(down.Inputs[0] == mul.Outputs[0], $"{p} down reads the product");
             l.Down = Weight(down, Ffn, Hidden);
             var postFf = g.Node($"{p}/post_feedforward_layernorm/LayerNorm");
             l.PostFeedForwardNorm = Norm(postFf, down.Outputs[0], Hidden);
             var add2 = g.Node($"{p}/Add_2");
-            Expect(add2.Inputs.ToHashSet().SetEquals([add1.Outputs[0], postFf.Outputs[0]]), $"{p} Add_2 is the feed-forward residual");
+            Expect(add2.Op == "Add" && add2.Inputs.ToHashSet().SetEquals([add1.Outputs[0], postFf.Outputs[0]]), $"{p} Add_2 is the feed-forward residual");
             residual = add2.Outputs[0];
         }
 
@@ -263,18 +284,24 @@ internal sealed unsafe class GemmaModel : IDisposable
         Expect(final.Outputs[0] == "last_hidden_state", "final norm gives last_hidden_state");
 
         var masked = g.Node("/model/st/pool_0/masked_embeddings");
-        Expect(masked.Inputs[0] == "last_hidden_state", "pooling reads last_hidden_state");
-        PoolClamp = Constant(g.Node("/model/st/pool_0/clamp_min"), 1);
+        Expect(masked.Op == "Mul" && masked.Inputs[0] == "last_hidden_state", "pooling reads last_hidden_state");
+        var clamp = g.Node("/model/st/pool_0/clamp_min");
+        Expect(clamp.Op == "Clip", "pooling clamps the token count");
+        PoolClamp = Constant(clamp, 1);
         var dense1 = g.Node("/model/st/dense_1/MatMul");
-        Expect(dense1.Inputs[0] == g.Node("/model/st/pool_0/squeeze").Outputs[0], "dense_1 reads the mean");
+        var squeeze = g.Node("/model/st/pool_0/squeeze");
+        Expect(squeeze.Op == "Squeeze" && dense1.Inputs[0] == squeeze.Outputs[0], "dense_1 reads the mean");
         Dense1 = Weight(dense1, Hidden, DenseDim);
         var dense2 = g.Node("/model/st/dense_2/MatMul");
         Expect(dense2.Inputs[0] == dense1.Outputs[0], "dense_2 follows dense_1 with nothing between");
         Dense2 = Weight(dense2, DenseDim, Hidden);
         var pow = g.Node("/model/st/normalize_3/Pow");
-        Expect(pow.Inputs[0] == dense2.Outputs[0] && Constant(pow, 1) == 2, "normalize squares dense_2");
-        NormalizeEpsilon = Constant(g.Node("/model/st/normalize_3/AddEpsilon"), 1);
-        Expect(g.Node("/model/st/normalize_3/Div").Outputs[0] == "sentence_embedding", "Div gives sentence_embedding");
+        Expect(pow.Op == "Pow" && pow.Inputs[0] == dense2.Outputs[0] && Constant(pow, 1) == 2, "normalize squares dense_2");
+        var addEpsilon = g.Node("/model/st/normalize_3/AddEpsilon");
+        Expect(addEpsilon.Op == "Add", "normalize adds epsilon");
+        NormalizeEpsilon = Constant(addEpsilon, 1);
+        var div = g.Node("/model/st/normalize_3/Div");
+        Expect(div.Op == "Div" && div.Outputs[0] == "sentence_embedding", "Div gives sentence_embedding");
 
         Checks.Add($"layers: {LayerCount}, global rope at [{string.Join(",", globals)}], attention scale {AttentionScale}, epsilon {Epsilon}");
         Checks.Add($"pool clamp {PoolClamp}, normalize epsilon {NormalizeEpsilon} (inside the square root)");
@@ -318,8 +345,18 @@ internal sealed unsafe class GemmaModel : IDisposable
 
     public void Dispose()
     {
-        _view.SafeMemoryMappedViewHandle.ReleasePointer();
-        _view.Dispose();
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_base != null)
+        {
+            _view.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+
+        _view?.Dispose();
         _file.Dispose();
     }
 }

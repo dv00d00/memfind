@@ -5,6 +5,7 @@ using GemmaCpuCheck;
 // check                      graph checks and weight value ranges
 // verify [threads]           GemmaCpuEngine vs ONNX Runtime (query session options), per input
 // verify-ref [count]         scalar reference vs ONNX Runtime (slow)
+// selftest [dir]             the engine's guards, no ORT; writes tampered graphs and a weights copy to dir
 // topology                   physical cores, L3 domains and the pinning plans
 // bench <rounds> <this dll> <AOT exe of this tool> <out.json>
 // report <out.json>
@@ -21,6 +22,8 @@ switch (command)
         break;
     case "verify":
         return Verify(args.Length > 1 ? int.Parse(args[1]) : 8);
+    case "selftest":
+        return SelfTest.Run(args.Length > 1 ? args[1] : Path.Combine(Path.GetTempPath(), "gemma-selftest"));
     case "topology":
         Console.WriteLine("cores: " + string.Join(" ", Topology.Cores().Select(c => $"{c:X}")));
         Console.WriteLine("L3:    " + string.Join(" ", Topology.L3().Select(c => $"{c:X}")));
