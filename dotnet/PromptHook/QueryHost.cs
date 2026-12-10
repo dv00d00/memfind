@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using GemmaCpu;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -179,7 +180,7 @@ internal static class QueryHost
     }
 
     /// <summary>Answers a <see cref="Context" /> request with the hook's stdout, or null to make the hook compute it.</summary>
-    private static byte[]? Answer(byte[] request, ModelSpec spec, Embedder embedder)
+    private static byte[]? Answer(byte[] request, ModelSpec spec, IQueryEmbedder embedder)
     {
         using var reader = new BinaryReader(new MemoryStream(request), StrictUtf8);
         var input = reader.ReadString();
@@ -304,8 +305,7 @@ internal static class QueryHost
         }
         catch (AbandonedMutexException) { }
 
-        // A resident CPU host amortizes weight folding over its queries; the in-process hook path does not fold.
-        var embedder = Embedder.Load(spec, gpu, true, foldQueryWeights: !gpu);
+        var embedder = LoadQueryEmbedder(spec, gpu);
         var last = Environment.TickCount64;
         for (var i = 0; i < PipeInstances; i++)
         {
@@ -377,5 +377,34 @@ internal static class QueryHost
         }
 
         return 0;
+    }
+
+    /// <summary>
+    ///     The GemmaCpu engine for EmbeddingGemma on a CPU host that has AVX2 and FMA, else ONNX Runtime.
+    ///     MEMFIND_QUERY_ENGINE=ort keeps ONNX Runtime.
+    /// </summary>
+    private static IQueryEmbedder LoadQueryEmbedder(ModelSpec spec, bool gpu)
+    {
+        if (
+            !gpu
+            && GemmaCpuEngine.IsSupported
+            && spec == ModelSpec.Gemma
+            && Environment.GetEnvironmentVariable("MEMFIND_QUERY_ENGINE") != "ort"
+        )
+        {
+            try
+            {
+                return GemmaCpuQueryEmbedder.Open(spec, Embedder.QueryThreads);
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(
+                    $"WARNING: the gemma-cpu query engine did not load ({e.GetType().Name}: {e.Message}). Using ONNX Runtime."
+                );
+            }
+        }
+
+        // A resident CPU host amortizes weight folding over its queries; the in-process hook path does not fold.
+        return Embedder.Load(spec, gpu, true, foldQueryWeights: !gpu);
     }
 }

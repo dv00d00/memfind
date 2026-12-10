@@ -1,12 +1,12 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using GemmaCpu;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
-using Microsoft.ML.Tokenizers;
 
 namespace MemFind.Search;
 
-internal sealed class Embedder : IDisposable
+internal sealed class Embedder : IQueryEmbedder
 {
     /// <summary>Sequences per Run on the CPU; MEMFIND_BATCH overrides it and GpuBatchSize.</summary>
     public static readonly int BatchSize =
@@ -41,10 +41,9 @@ internal sealed class Embedder : IDisposable
     private readonly string[] _inputNames;
     private readonly string _outputName;
     private readonly int _padId;
-    private readonly int _sepId;
 
     private readonly InferenceSession _session;
-    private readonly ThreadLocal<Encoder> _tokenizers;
+    private readonly TokenEncoder _tokenizers;
 
     private int _batch = BatchSize;
     private string? _query;
@@ -55,16 +54,7 @@ internal sealed class Embedder : IDisposable
         Spec = spec;
         _session = session;
         IntraOpThreads = threads;
-        _tokenizers = new ThreadLocal<Encoder>(
-            () =>
-            {
-                using var stream = File.OpenRead(tokenizerPath);
-                var sentencePiece = SentencePieceTokenizer.Create(stream, true, spec.AddEos);
-                return (text, maxTokens, out charsConsumed) =>
-                    sentencePiece.EncodeToIds(text, maxTokens, out _, out charsConsumed);
-            },
-            false
-        );
+        _tokenizers = new TokenEncoder(spec, tokenizerPath);
 
         var wanted = new[] { "input_ids", "attention_mask", "token_type_ids" };
         _inputNames = wanted.Where(n => session.InputMetadata.ContainsKey(n)).ToArray();
@@ -88,7 +78,6 @@ internal sealed class Embedder : IDisposable
             .ToArray();
 
         _outputName = spec.OutputName;
-        _sepId = spec.SepId;
         _padId = spec.PadId;
     }
 
@@ -228,7 +217,7 @@ internal sealed class Embedder : IDisposable
         // API 15); the managed API does not expose it.
         var getApi = *(delegate* unmanaged<uint, nint*>*)OrtGetApiBase();
         var api = getApi(15);
-        return Marshal.PtrToStringUTF8(((delegate* unmanaged<nint>)api[254])())!;
+        return Marshal.PtrToStringUTF8(((delegate* unmanaged<nint>)api[254])())! + "|" + GemmaCpuEngine.Version;
     }
 
     /// <summary>
@@ -415,21 +404,7 @@ internal sealed class Embedder : IDisposable
 
     public int[] Encode(string text, int maxTokens)
     {
-        var encode = _tokenizers.Value!;
-        var ids = encode(text, maxTokens, out var charsConsumed);
-
-        var result = new int[ids.Count];
-        for (var i = 0; i < result.Length; i++)
-        {
-            result[i] = ids[i];
-        }
-
-        if (result.Length == maxTokens && charsConsumed < text.Length)
-        {
-            result[^1] = _sepId;
-        }
-
-        return result;
+        return _tokenizers.Encode(text, maxTokens);
     }
 
     public float[] EmbedQuery(string query)
@@ -594,7 +569,7 @@ internal sealed class Embedder : IDisposable
         }
     }
 
-    private static void Normalize(Span<float> v)
+    internal static void Normalize(Span<float> v)
     {
         double sum = 0;
         foreach (var x in v)
@@ -613,6 +588,4 @@ internal sealed class Embedder : IDisposable
             v[i] = (float)(v[i] / norm);
         }
     }
-
-    private delegate IReadOnlyList<int> Encoder(string text, int maxTokens, out int charsConsumed);
 }

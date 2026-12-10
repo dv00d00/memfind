@@ -19,6 +19,10 @@
       Condition="'$(RuntimeIdentifier)' == 'osx-x64' Or ('$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' == 'osx-x64')"
       >1.23.2</OnnxRuntimeVersion>
   </PropertyGroup>
+  <!-- The GemmaCpu engine's AVX2 and FMA code throws PlatformNotSupportedException under NativeAOT's default x64 instruction set. -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.EndsWith('-x64'))">
+    <IlcInstructionSet>x86-64-v3</IlcInstructionSet>
+  </PropertyGroup>
 
   <ItemGroup>
     <EmbeddedResource
@@ -40,6 +44,7 @@
     <PackageReference Include="SQLite" Version="3.54.1" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <ProjectReference Include="../engines/GemmaCpu/GemmaCpu.csproj" />
   </ItemGroup>
   <Import Project="Native/SqliteVector.targets" />
 </Project>
