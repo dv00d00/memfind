@@ -634,11 +634,9 @@ internal static class ChatIndex
 
         if (json)
         {
-            foreach (var (row, score, legs) in hits)
+            foreach (var result in hits)
             {
-                var hit = new ChatHit(row.Source, Math.Round(score, 4), row.Path, row.Line, row.Uuid, row.Chunk,
-                    row.Session, row.Cwd, row.Role, row.Ts, row.Text, HitLeg.From(legs));
-                JsonSerializer.Serialize(stdout, hit, Ctx.Default.ChatHit);
+                JsonSerializer.Serialize(stdout, ToHit(result), Ctx.Default.ChatHit);
                 stdout.WriteByte((byte)'\n');
             }
 
@@ -647,6 +645,13 @@ internal static class ChatIndex
 
         Print(hits);
         return 0;
+    }
+
+    internal static ChatHit ToHit((Row Row, float Score, List<Index.Leg>? Legs) result)
+    {
+        var (row, score, legs) = result;
+        return new ChatHit(row.Source, Math.Round(score, 4), row.Path, row.Line, row.Uuid, row.Chunk,
+            row.Session, row.Cwd, row.Role, row.Ts, row.Text, HitLeg.From(legs));
     }
 
     /// <summary>

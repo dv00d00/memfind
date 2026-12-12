@@ -8,6 +8,8 @@ namespace MemFind;
 [JsonSerializable(typeof(ChatHeader))]
 [JsonSerializable(typeof(MemoryHit))]
 [JsonSerializable(typeof(ChatHit))]
+[JsonSerializable(typeof(ChatRequest))]
+[JsonSerializable(typeof(ChatReply))]
 [JsonSerializable(typeof(Show.Shown))]
 [JsonSerializable(typeof(DocHit))]
 [JsonSerializable(typeof(CollectionInfo))]

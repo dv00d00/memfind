@@ -149,7 +149,7 @@ internal static partial class ContextHook
         try
         {
             foreach (var spec in specs)
-                if (Served(spec, query, hostGpu) is { } vector)
+                if (Served(store, spec, query, hostGpu) is { } vector)
                     Embedder.QueryVectors[spec] = vector;
             // Prepared guarantees an index per model, so every load can start now and overlap.
             foreach (var spec in specs)
@@ -173,8 +173,8 @@ internal static partial class ContextHook
     }
 
     // A host from another exe, other model files, another --threads or device has another name, so the hook never sees it.
-    internal static string PipeName(ModelSpec spec, bool gpu = false) =>
-        $"memfind-{spec.Key}-{Environment.UserName}-{Tag(spec, gpu)}";
+    private static string PipeName(string store, ModelSpec spec, bool gpu) =>
+        $"memfind-{spec.Key}-{Environment.UserName}-{SearchPipe.StoreKey(store)}-{Tag(spec, gpu)}";
     private const int PipeInstances = 4;
     // Only reached when the pipe exists, i.e. while every instance is busy.
     private const int ConnectMs = 100;
@@ -199,11 +199,11 @@ internal static partial class ContextHook
     }
 
     /// <summary>The query vector from a running `memfind serve` for this model, or null to embed in-process.</summary>
-    private static float[]? Served(ModelSpec spec, string query, bool gpu)
+    private static float[]? Served(string store, ModelSpec spec, string query, bool gpu)
     {
         try
         {
-            var name = PipeName(spec, gpu);
+            var name = PipeName(store, spec, gpu);
             // Listing \\.\pipe\ does not open the pipe, so it costs the host no instance.
             if (!Directory.EnumerateFiles(@"\\.\pipe\", name).Any())
             {
@@ -214,7 +214,7 @@ internal static partial class ContextHook
                 // Same --threads, so the host lands on this hook's tag; the exe's folder, so it never pins the
                 // hook's working directory.
                 if (CreateProcess(null, string.Create(CultureInfo.InvariantCulture,
-                            $"\"{Environment.ProcessPath}\" serve --model {spec.Key} --threads {Embedder.QueryThreads}{(gpu ? " --gpu" : "")}\0").ToCharArray(),
+                            $"\"{Environment.ProcessPath}\" serve --store \"{Path.Combine(store, ".")}\" --model {spec.Key} --threads {Embedder.QueryThreads}{(gpu ? " --gpu" : "")}\0").ToCharArray(),
                         0, 0, false, DetachedProcess | CreateNewProcessGroup, 0,
                         Path.GetDirectoryName(Environment.ProcessPath), startup, out var created))
                 {
@@ -247,9 +247,9 @@ internal static partial class ContextHook
     /// Holds one model's query session (gemma unless --model names another; on CUDA with --gpu) and answers
     /// <see cref="Served"/> until idle for <paramref name="idleMinutes"/>.
     /// </summary>
-    public static int Serve(int idleMinutes, ModelSpec spec, bool gpu)
+    public static int Serve(string store, int idleMinutes, ModelSpec spec, bool gpu)
     {
-        var name = PipeName(spec, gpu);
+        var name = PipeName(store, spec, gpu);
         // One host per tag; a second one, e.g. from concurrent hooks, leaves quietly.
         using var single = new Mutex(false, @"Local\" + name);
         try
@@ -262,6 +262,8 @@ internal static partial class ContextHook
         // The hook's own load path, so a served CPU vector matches an in-process one bit for bit.
         var embedder = Embedder.Load(spec, gpu, query: true);
         var last = Environment.TickCount64;
+        void Touch() => Interlocked.Exchange(ref last, Environment.TickCount64);
+        SearchPipe.Start(name, store, embedder, gpu, Touch);
         for (var i = 0; i < PipeInstances; i++)
             new Thread(() =>
             {
@@ -274,14 +276,14 @@ internal static partial class ContextHook
                             PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
                         pipe.WaitForConnection();
                         pipe.ReadExactly(length);
-                        var text = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
+                        var size = BinaryPrimitives.ReadInt32LittleEndian(length);
+                        if (size is <= 0 or > 8000)
+                            continue;
+                        var text = new byte[size];
                         pipe.ReadExactly(text);
-                        float[] vector;
-                        // EmbedQuery caches its last query and vector on the instance.
-                        lock (embedder)
-                            vector = embedder.EmbedQuery(Encoding.UTF8.GetString(text));
+                        var vector = embedder.EmbedQuery(Encoding.UTF8.GetString(text));
                         pipe.Write(MemoryMarshal.AsBytes(vector.AsSpan()));
-                        Interlocked.Exchange(ref last, Environment.TickCount64);
+                        Touch();
                     }
                     catch (Exception)
                     {

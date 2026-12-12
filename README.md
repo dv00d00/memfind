@@ -70,7 +70,7 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
 | `memfind <query words...> --collection <name>` | Search one collection |
 | `memfind context-hook` | Claude Code / Codex UserPromptSubmit hook, JSON on stdin/stdout |
-| `memfind serve` | Keep gemma's query session loaded; `context-hook` asks it over a per-user named pipe, starts one when none is listening, and embeds in-process until it answers |
+| `memfind serve` | Keep one query session loaded for chat searches and `context-hook` over separate per-user named pipes |
 | `memfind --help` | Usage |
 
 Every command takes `--model gemma|gemma2` or a comma list such as `gemma,gemma2`; `gemma` is the default.
@@ -104,6 +104,25 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 | `--offline` | all | Fail instead of downloading missing model files |
 | `--budget-ms N` | `context-hook` | Give up silently N ms after process start (default 7000) |
 | `--idle-minutes N` | `serve` | Exit after N minutes without a query (default 30) |
+
+## Resident chat search on Windows
+
+Start `memfind serve --model gemma --offline` to keep the CPU model warm. From PowerShell 7.2+:
+
+```powershell
+& .\tools\Search-MemFind.ps1 -Query 'How did we tune the ONNX graph?' -K 5 -Verbose
+```
+
+The script returns the same objects as `memfind --chats --model gemma --offline --json -- <query>`,
+including the full-text leg. It uses a live host for the selected store without starting a new process.
+If the host is absent, ambiguous or unavailable it runs the offline CLI once. Use `-RequireHost` to
+disable fallback, `-Exe` to override the fallback executable, and `-Store` to match a custom `serve --store`.
+The script never starts a server. The optional prompt hook can still start one on demand.
+
+Each connection carries one UTF-8 JSON line in each direction. Send `{"query":"ONNX","k":5}` followed by
+LF (16 KiB including LF, k defaults to 5 and ranges from 1 to 100). The reply contains a `hits` array
+or an `error` code. The server selects the store, model and device at startup and reads the current index
+for each request. Both successful searches and hook queries refresh the idle timer (default 30 minutes).
 
 ## Full text and fusion
 

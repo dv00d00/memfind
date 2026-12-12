@@ -158,6 +158,7 @@ internal sealed class Embedder : IDisposable
 
     private readonly InferenceSession _session;
     private readonly ThreadLocal<Encoder> _tokenizers;
+    private Encoder? _queryEncoder;
     private readonly string[] _inputNames;
     // Inputs of other modalities (EmbeddingGemma 2's image/video/audio features), fed as empty tensors.
     private readonly (string Name, int[] Dims)[] _emptyInputs;
@@ -457,9 +458,10 @@ internal sealed class Embedder : IDisposable
         Console.Error.WriteLine($"  saved {path}");
     }
 
-    public int[] Encode(string text, int maxTokens)
+    public int[] Encode(string text, int maxTokens) => Encode(text, maxTokens, _tokenizers.Value!);
+
+    private int[] Encode(string text, int maxTokens, Encoder encode)
     {
-        var encode = _tokenizers.Value!;
         var ids = encode(text, maxTokens, out var charsConsumed);
 
         var result = new int[ids.Count];
@@ -472,19 +474,25 @@ internal sealed class Embedder : IDisposable
 
     public float[] EmbedQuery(string query)
     {
-        if (query != _query)
+        // Both resident pipe endpoints share the single-entry cache and ONNX session.
+        lock (_session)
         {
-            _queryVector = Embed(Spec.QueryPrefix + query);
-            _query = query;
+            if (query != _query)
+            {
+                // Async pipe requests can resume on different threads. Retain a single tokenizer.
+                _queryEncoder ??= _tokenizers.Value!;
+                _queryVector = Embed(Spec.QueryPrefix + query, _queryEncoder);
+                _query = query;
+            }
+            return _queryVector;
         }
-        return _queryVector;
     }
 
-    public float[] EmbedDocument(string text) => Embed(Spec.DocPrefix + text);
+    public float[] EmbedDocument(string text) => Embed(Spec.DocPrefix + text, _tokenizers.Value!);
 
-    private float[] Embed(string text)
+    private float[] Embed(string text, Encoder encode)
     {
-        var tokens = new[] { Encode(text, Spec.MaxTokens) };
+        var tokens = new[] { Encode(text, Spec.MaxTokens, encode) };
         var vectors = new float[Dim];
         RunBatch(_session, tokens, 0, 1, vectors, 0);
         return vectors;

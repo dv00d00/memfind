@@ -205,6 +205,7 @@ try
     MetadataContracts(root);
     TranscriptContracts();
     ChatIndexContracts(root);
+    await SearchPipeContracts(root);
 
     // Store descriptions print whole, so long ones are what the character budget has to drop.
     var wide = Enumerable.Range(0, 3).Select(i => Memory($"w{i}.md", i + new string('x', 1400), .9f)).ToArray();
@@ -461,6 +462,29 @@ static void MetadataContracts(string root)
     {
         Paths.CodexMemories = original;
         Embedder.AllowDownloads = downloads;
+    }
+}
+
+static async Task SearchPipeContracts(string root)
+{
+    Check(SearchPipe.StoreKey(root) == SearchPipe.StoreKey(Path.Combine(root, ".")) &&
+        SearchPipe.StoreKey(root) != SearchPipe.StoreKey(Path.Combine(root, "other")), "search pipe per store");
+    static async Task<ChatRequest> Parse(string line)
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(line));
+        return await SearchPipe.ReadRequest(input, new byte[128], CancellationToken.None);
+    }
+    var request = await Parse("{\"query\":\"поиск\\n🔍\"}\r\n");
+    Check(request.Query == "поиск\n🔍" && request.K == 5, "UTF-8 JSONL query and default limit");
+    foreach (var invalid in new[] { "{}\n", "not JSON\n", "{\"query\":\"x\"}", "{\"query\":\" \"}\n",
+        "{\"query\":\"x\",\"k\":0}\n", "{\"query\":\"x\",\"k\":101}\n", new string(' ', 128) + "{\"query\":\"x\"}\n" })
+    {
+        try
+        {
+            await Parse(invalid);
+            Check(false, "invalid search request accepted");
+        }
+        catch (JsonException) { }
     }
 }
 

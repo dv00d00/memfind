@@ -4,6 +4,7 @@ using MemFind;
 var store = Store.DefaultRoot;
 var k = 5;
 var words = new List<string>();
+var literalQuery = false;
 
 var chatsOnly = false;
 var memoryOnly = false;
@@ -27,6 +28,12 @@ for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
+        case "--":
+            literalQuery = true;
+            words.AddRange(args[(i + 1)..]);
+            i = args.Length;
+            break;
+
         case "--help" or "-h" or "/?":
             Usage();
             return 0;
@@ -260,25 +267,26 @@ if (words.Count == 0)
 }
 
 using var stdout = new BufferedStream(Console.OpenStandardOutput());
+var command = literalQuery ? null : words[0];
 
-if (words.Count == 1 && words[0] == "context-hook")
+if (words.Count == 1 && command == "context-hook")
 {
     // The hook's own default is three hits per source, not the CLI's five.
     return ContextHook.Run(store, specs, recency,
         args.Contains("-k") ? k : 3, budgetMs, stdout, hookFts, gpu);
 }
 
-if (words.Count == 1 && words[0] == "serve")
+if (words.Count == 1 && command == "serve")
 {
     if (specs.Length != 1)
     {
         Console.Error.WriteLine("serve hosts one model: --model gemma or --model gemma2");
         return 2;
     }
-    return ContextHook.Serve(idleMinutes, specs[0], gpu);
+    return ContextHook.Serve(store, idleMinutes, specs[0], gpu);
 }
 
-if (words.Count == 1 && words[0] == "index")
+if (words.Count == 1 && command == "index")
 {
     Directory.CreateDirectory(store);
     using var indexLock = IndexLock.TryAcquire(store);
@@ -313,7 +321,7 @@ if (words.Count == 1 && words[0] == "index")
     return code;
 }
 
-if (words.Count > 0 && words[0] == "collection")
+if (command == "collection")
 {
     if (words.Count == 4 && words[1] == "add")
         return DocIndex.Add(store, words[2], words[3]);
@@ -325,10 +333,10 @@ if (words.Count > 0 && words[0] == "collection")
     return 2;
 }
 
-if (words.Count == 1 && words[0] == "stats")
+if (words.Count == 1 && command == "stats")
     return Stats(store, json, stdout);
 
-if (words.Count > 0 && words[0] == "show")
+if (command == "show")
 {
     if (words.Count != 2)
     {
@@ -544,7 +552,7 @@ static void Usage()
           memfind stats                        what is indexed
           memfind context-hook [options]       Claude Code / Codex prompt hook (stdin/stdout JSON);
                                                --model defaults to gemma, -k to 3 per source
-          memfind serve [--idle-minutes N]     keep gemma's query session loaded for context-hook;
+          memfind serve [--idle-minutes N]     host chat search and context-hook on local pipes;
                                                context-hook starts it when absent; exits after
                                                N idle minutes (default 30)
           memfind --help                       this screen
