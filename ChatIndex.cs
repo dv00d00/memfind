@@ -29,6 +29,12 @@ internal sealed class ChatFileState
     public int ItemsCount { get; set; }
 }
 
+// Search only needs the header. Skip the per-file records in the incremental index.
+internal sealed record ChatHeader(
+    [property: JsonPropertyName("model")] string Model,
+    [property: JsonPropertyName("metaVersion")] int MetaVersion,
+    [property: JsonPropertyName("includeAgents")] bool IncludeAgents);
+
 internal sealed class ChatState
 {
     [JsonPropertyName("model")]
@@ -71,8 +77,17 @@ internal static class ChatIndex
         var path = StatePath(root, spec);
         if (!File.Exists(path))
             return new ChatState();
-        return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.ChatState)
-            ?? new ChatState();
+        using var stream = File.OpenRead(path);
+        return JsonSerializer.Deserialize(stream, Ctx.Default.ChatState) ?? new ChatState();
+    }
+
+    public static ChatHeader? LoadHeader(string root, ModelSpec spec)
+    {
+        var path = StatePath(root, spec);
+        if (!File.Exists(path))
+            return null;
+        using var stream = File.OpenRead(path);
+        return JsonSerializer.Deserialize(stream, Ctx.Default.ChatHeader);
     }
 
     public static int Build(
@@ -136,17 +151,13 @@ internal static class ChatIndex
         }
 
         var total = Stopwatch.StartNew();
-        var files = roots.SelectMany(path => Chats.Discover(path, includeAgents))
-            .Distinct(Paths.Comparer)
-            .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
-            .OrderBy(path => path, Paths.Comparer).ToList();
+        var files = Chats.Discover(roots, includeAgents);
 
-        var known = new Dictionary<string, List<ChatFileState>>(Paths.Comparer);
+        var known = new Dictionary<string, ChatFileState>(Paths.Comparer);
         foreach (var record in state.Files)
         {
-            if (!known.TryGetValue(record.Path, out var list))
-                known[record.Path] = list = [];
-            list.Add(record);
+            if (!known.TryGetValue(record.Path, out var last) || record.Length > last.Length)
+                known[record.Path] = record;
         }
 
         var work =
@@ -170,9 +181,8 @@ internal static class ChatIndex
             var info = new FileInfo(path);
             var lastWrite = info.LastWriteTimeUtc.ToString("o");
 
-            if (known.TryGetValue(relative, out var records))
+            if (known.TryGetValue(relative, out var last))
             {
-                var last = records.MaxBy(r => r.Length)!;
                 if (info.Length == last.Length && lastWrite == last.LastWriteUtc)
                 {
                     skipped++;
@@ -203,7 +213,7 @@ internal static class ChatIndex
             ? new FileInfo(VecPath(root, spec)).Length / vectorBytes
             : 0;
 
-        using var embedder = Embedder.Load(spec, gpu);
+        using var embedder = work.Count == 0 ? null : Embedder.Load(spec, gpu);
 
         var parse = Stopwatch.StartNew();
         var results = new ParseResult[work.Count];
@@ -229,43 +239,24 @@ internal static class ChatIndex
         parse.Stop();
 
         long lines = 0;
-        var items = new List<ChatItem>();
+        var items = new List<ChatItem>(results.Sum(r => r.Items.Count));
         var next = existing;
 
         for (var i = 0; i < work.Count; i++)
         {
             var result = results[i];
             lines += result.Lines;
-            if (result.Items.Count > 0)
+            state.Files.Add(new ChatFileState
             {
-                state.Files.Add(
-                    new ChatFileState
-                    {
-                        Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path) ? work[i].Length : result.Consumed,
-                        Lines = work[i].FromLine + result.Lines,
-                        LastWriteUtc = work[i].LastWrite,
-                        ItemsFrom = next,
-                        ItemsCount = result.Items.Count,
-                    }
-                );
-                next += result.Items.Count;
-                items.AddRange(result.Items);
-            }
-            else
-            {
-                state.Files.Add(
-                    new ChatFileState
-                    {
-                        Path = work[i].Relative,
-                        Length = Transcript.IsCompressed(work[i].Path) ? work[i].Length : result.Consumed,
-                        Lines = work[i].FromLine + result.Lines,
-                        LastWriteUtc = work[i].LastWrite,
-                        ItemsFrom = next,
-                        ItemsCount = 0,
-                    }
-                );
-            }
+                Path = work[i].Relative,
+                Length = Transcript.IsCompressed(work[i].Path) ? work[i].Length : result.Consumed,
+                Lines = work[i].FromLine + result.Lines,
+                LastWriteUtc = work[i].LastWrite,
+                ItemsFrom = next,
+                ItemsCount = result.Items.Count,
+            });
+            next += result.Items.Count;
+            items.AddRange(result.Items);
         }
 
         var users = items.Count(i => i.Role == "user");
@@ -276,17 +267,20 @@ internal static class ChatIndex
                 + $"(user {users}, assistant {assistants}) — parse+tokenize {parse.Elapsed.TotalSeconds:F1} s"
         );
 
-        if (items.Count > 0)
+        if (items.Count > 0 && embedder is not null)
         {
             var tokens = new int[items.Count][];
+            var characters = new int[items.Count];
             for (var i = 0; i < items.Count; i++)
+            {
                 tokens[i] = items[i].Tokens;
+                characters[i] = items[i].Characters;
+            }
 
             var vectors = new float[(long)items.Count * spec.Dim];
             var embed = Stopwatch.StartNew();
             var reportedAt = TimeSpan.Zero;
             long reportedCharacters = 0;
-            var characters = items.Select(item => item.Characters).ToArray();
             embedder.EmbedMany(
                 tokens,
                 vectors,
@@ -317,10 +311,8 @@ internal static class ChatIndex
             AppendMeta(MetaPath(root, spec), items, existing);
         }
 
-        File.WriteAllText(
-            StatePath(root, spec),
-            JsonSerializer.Serialize(state, Ctx.Default.ChatState)
-        );
+        using (var stream = File.Create(StatePath(root, spec)))
+            JsonSerializer.Serialize(stream, state, Ctx.Default.ChatState);
 
         total.Stop();
         Console.Error.WriteLine(
@@ -373,7 +365,7 @@ internal static class ChatIndex
             WriteMeta(writer, from + i, items[i]);
             stream.Write(buffer.WrittenSpan);
             stream.WriteByte((byte)'\n');
-            buffer.Clear();
+            buffer.ResetWrittenCount();
             writer.Reset(buffer);
         }
     }
@@ -455,9 +447,7 @@ internal static class ChatIndex
             }
         }
 
-        var ranges = keep.Select(r => (From: r.ItemsFrom, To: r.ItemsFrom + r.ItemsCount))
-            .OrderBy(r => r.From)
-            .ToList();
+        var ranges = keep.Select(r => (From: r.ItemsFrom, To: r.ItemsFrom + r.ItemsCount)).ToList();
 
         var metaTmp = meta + ".tmp";
         if (File.Exists(meta))
@@ -478,6 +468,7 @@ internal static class ChatIndex
                 1 << 20
             );
             using var reader = new StreamReader(source);
+            using var writer = new StreamWriter(target);
 
             long index = 0;
             long written = 0;
@@ -495,8 +486,10 @@ internal static class ChatIndex
                 if (index >= ranges[range].From)
                 {
                     var comma = line.IndexOf(',');
-                    var rest = comma < 0 ? "}" : line[comma..];
-                    target.Write(System.Text.Encoding.UTF8.GetBytes($"{{\"i\":{written}{rest}\n"));
+                    writer.Write("{\"i\":");
+                    writer.Write(written);
+                    writer.Write(comma < 0 ? "}".AsSpan() : line.AsSpan(comma));
+                    writer.Write('\n');
                     written++;
                 }
 
@@ -530,15 +523,16 @@ internal static class ChatIndex
     )
     {
         var vec = VecPath(root, spec);
-        if (!File.Exists(vec) || new FileInfo(vec).Length == 0)
+        var info = new FileInfo(vec);
+        if (!info.Exists || info.Length == 0)
         {
             Console.Error.WriteLine($"no {spec.Key} chat index — run: memfind index --model {spec.Key} --chats-only");
             return null;
         }
 
         Embedder.Preload(embedders, spec);
-        var state = LoadState(root, spec);
-        if (state.MetaVersion != MetaVersion)
+        var state = LoadHeader(root, spec);
+        if (state?.MetaVersion != MetaVersion)
         {
             Console.Error.WriteLine("chats.meta.jsonl is old — run: memfind index --rebuild");
             return null;
@@ -546,7 +540,6 @@ internal static class ChatIndex
 
         var loaded = ModelSpec.ByName(state.Model) ?? spec;
         var vectorBytes = loaded.Dim * sizeof(float);
-        var count = (int)(new FileInfo(vec).Length / vectorBytes);
 
         var q = Embedder.QueryVector(embedders, loaded, query);
 
@@ -563,6 +556,7 @@ internal static class ChatIndex
         )
         using (var view = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
         {
+            var count = (int)(Math.Min(info.Length, view.Capacity) / vectorBytes);
             byte* pointer = null;
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
             try
@@ -585,7 +579,7 @@ internal static class ChatIndex
         var hits = heap.Sorted();
         var meta = ReadMeta(MetaPath(root, spec), hits.Select(h => h.Index).ToHashSet());
 
-        var rows = new List<Row>();
+        var rows = new List<Row>(hits.Count);
         foreach (var (score, index) in hits)
         {
             if (!meta.TryGetValue(index, out var line))
@@ -768,33 +762,43 @@ internal static class ChatIndex
         return s.Length <= max ? s : s[..max] + "...";
     }
 
-    private static Dictionary<int, string> ReadMeta(string path, HashSet<int> wanted)
+    private static Dictionary<int, byte[]> ReadMeta(string path, HashSet<int> wanted)
     {
-        var found = new Dictionary<int, string>();
+        var found = new Dictionary<int, byte[]>(wanted.Count);
         if (!File.Exists(path) || wanted.Count == 0)
             return found;
 
-        using var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite,
-            1 << 20,
-            FileOptions.SequentialScan
-        );
-        using var reader = new StreamReader(stream);
-
+        // The file is UTF-8 JSONL in vector order. Skip unselected rows without decoding them.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.SequentialScan);
+        var buffer = new byte[64 * 1024];
+        var line = new ArrayBufferWriter<byte>();
         var index = 0;
-        string? line;
-        while ((line = reader.ReadLine()) is not null)
+        int read;
+        while ((read = stream.Read(buffer)) > 0)
         {
-            if (wanted.Contains(index))
-                found[index] = line;
-            index++;
-            if (found.Count == wanted.Count)
-                break;
+            var rest = buffer.AsSpan(0, read);
+            while (!rest.IsEmpty)
+            {
+                var end = rest.IndexOf((byte)'\n');
+                if (wanted.Contains(index))
+                {
+                    line.Write(end < 0 ? rest : rest[..end]);
+                    if (end >= 0)
+                    {
+                        found[index] = line.WrittenSpan.ToArray();
+                        if (found.Count == wanted.Count)
+                            return found;
+                        line.ResetWrittenCount();
+                    }
+                }
+                if (end < 0)
+                    break;
+                index++;
+                rest = rest[(end + 1)..];
+            }
         }
-
+        if (line.WrittenCount > 0)
+            found[index] = line.WrittenSpan.ToArray();
         return found;
     }
 

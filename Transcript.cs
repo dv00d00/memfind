@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 
 namespace MemFind;
@@ -7,9 +8,9 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
 {
     public static bool IsCompressed(string path) => path.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase);
 
-    public static Stream Open(string path)
+    public static Stream Open(string path, int bufferSize = 1 << 20)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20,
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize,
             FileOptions.SequentialScan);
         if (!IsCompressed(path))
         {
@@ -32,19 +33,21 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     {
         var agent = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             .Any(part => part.Equals("subagents", StringComparison.OrdinalIgnoreCase));
-        using var stream = Open(path);
+        using var stream = Open(path, bufferSize: 4096);
         using var reader = new StreamReader(stream);
         // Rollouts start with session_meta. Bound the header read just like the message reader.
-        var header = new char[65536];
+        const int limit = 65536;
+        using var owner = MemoryPool<char>.Shared.Rent(limit);
+        var header = owner.Memory[..limit];
         var length = 0;
         int next;
         while (length < header.Length && (next = reader.Read()) >= 0 && next != '\n')
         {
-            header[length++] = (char)next;
+            header.Span[length++] = (char)next;
         }
         try
         {
-            using var document = JsonDocument.Parse(new string(header, 0, length));
+            using var document = JsonDocument.Parse(header[..length]);
             var root = document.RootElement;
             if (Get(root, "type") == "session_meta" && root.TryGetProperty("payload", out var payload)
                 && payload.ValueKind == JsonValueKind.Object)

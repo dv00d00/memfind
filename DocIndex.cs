@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -110,10 +109,14 @@ internal static class DocIndex
     }
 
     /// <summary>The models with document vectors in this store (one collection or all), gemma when there are none.</summary>
-    internal static ModelSpec[] Models(string root, string? collection)
+    private static ModelSpec[] Models(SqliteConnection c, string? collection)
     {
-        var keys = Collections(root, collection).SelectMany(c => c.Models).ToHashSet();
-        var models = ModelSpec.All.Where(m => keys.Contains(m.Key)).ToArray();
+        var models = ModelSpec.All.Where(m => Db.Scalar(c, collection is null
+            ? "SELECT 1 FROM doc_vec WHERE model = $m LIMIT 1"
+            : """
+              SELECT 1 FROM doc_vec v JOIN doc_passages p ON p.id = v.passage_id
+              WHERE v.model = $m AND p.collection = $c LIMIT 1
+              """, ("$m", m.Name), ("$c", collection)) is not null).ToArray();
         return models.Length == 0 ? [ModelSpec.Default] : models;
     }
 
@@ -212,7 +215,7 @@ internal static class DocIndex
             }
 
             var bytes = File.ReadAllBytes(file);
-            var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var sha = ContentHash.Sha256(bytes);
             if (!rebuild && old.Id != 0 && old.Sha == sha)
             {
                 Db.Exec(c, "UPDATE doc_files SET length = $l, last_write = $w WHERE id = $id",
@@ -222,17 +225,25 @@ internal static class DocIndex
             }
 
             var parsed = Docs.Parse(Encoding.UTF8.GetString(bytes));
+            var title = parsed.Get("title") is { Length: > 0 } t ? t : Path.GetFileNameWithoutExtension(file);
             using var tx = c.BeginTransaction();
-            // Vectors of passages whose text survives the edit are carried over to the new rows.
-            var reuse = new Dictionary<(string Model, string Hash), byte[]>();
+            // The model also sees the file title, which isn't part of the passage hash.
+            var reuse = new Dictionary<string, Dictionary<string, byte[]>>();
             if (old.Id != 0)
             {
                 using (var command = Db.Command(c,
-                           "SELECT p.hash, v.model, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id WHERE p.file_id = $f",
-                           ("$f", old.Id)))
+                           """
+                           SELECT p.hash, v.model, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id
+                           JOIN doc_files f ON f.id = p.file_id WHERE f.id = $f AND f.title = $title
+                           """, ("$f", old.Id), ("$title", title)))
                 using (var reader = command.ExecuteReader())
                     while (reader.Read())
-                        reuse.TryAdd((reader.GetString(1), reader.GetString(0)), (byte[])reader.GetValue(2));
+                    {
+                        var model = reader.GetString(1);
+                        if (!reuse.TryGetValue(model, out var vectors))
+                            reuse[model] = vectors = [];
+                        vectors.TryAdd(reader.GetString(0), (byte[])reader.GetValue(2));
+                    }
                 DropFile(c, old.Id);
             }
 
@@ -241,7 +252,7 @@ internal static class DocIndex
                     captured, last_updated, source_page, source_file, topic)
                 VALUES($c, $p, $l, $w, $s, $title, $pub, $url, $cap, $upd, $page, $src, $topic) RETURNING id
                 """, ("$c", name), ("$p", relative), ("$l", info.Length), ("$w", lastWrite), ("$s", sha),
-                ("$title", parsed.Get("title") is { Length: > 0 } t ? t : Path.GetFileNameWithoutExtension(file)),
+                ("$title", title),
                 ("$pub", parsed.Get("publisher")), ("$url", parsed.Get("source_url")), ("$cap", parsed.Get("captured")),
                 ("$upd", parsed.Get("last_updated")), ("$page", parsed.Get("source_page")),
                 ("$src", parsed.Get("source_file")), ("$topic", parsed.Get("topic")))!;
@@ -254,10 +265,9 @@ internal static class DocIndex
                 ("$id", 0L), ("$h", ""), ("$t", ""));
             using var vec = Db.Command(c, "INSERT INTO doc_vec(model, passage_id, v) VALUES($m, $id, $v)",
                 ("$m", ""), ("$id", 0L), ("$v", Array.Empty<byte>()));
-            var title = (string)Db.Scalar(c, "SELECT title FROM doc_files WHERE id = $id", ("$id", fileId))!;
             foreach (var passage in parsed.Passages)
             {
-                var hash = Hash(passage);
+                var hash = ContentHash.Utf8(passage.Text, passage.Heading);
                 insert.Parameters["$a"].Value = passage.LineFrom;
                 insert.Parameters["$b"].Value = passage.LineTo;
                 insert.Parameters["$h"].Value = passage.Heading;
@@ -268,9 +278,9 @@ internal static class DocIndex
                 fts.Parameters["$h"].Value = Heading(title, passage.Heading);
                 fts.Parameters["$t"].Value = passage.Text;
                 fts.ExecuteNonQuery();
-                foreach (var ((model, h), blob) in reuse)
+                foreach (var (model, vectors) in reuse)
                 {
-                    if (h != hash)
+                    if (!vectors.TryGetValue(hash, out var blob))
                         continue;
                     vec.Parameters["$m"].Value = model;
                     vec.Parameters["$id"].Value = id;
@@ -305,11 +315,8 @@ internal static class DocIndex
             .OrderBy(f => f, Paths.Comparer);
     }
 
-    private static string Hash(DocPassage p) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(p.Heading + "\n" + p.Text)));
-
     internal static string Heading(string title, string heading) =>
-        heading.Length == 0 ? title : title + " > " + heading;
+        heading.Length == 0 ? title : $"{title} > {heading}";
 
     private static void DropFile(SqliteConnection c, long fileId)
     {
@@ -365,12 +372,13 @@ internal static class DocIndex
             embedder.EmbedMany(tokens, vectors);
 
             using var tx = c.BeginTransaction();
+            var blob = new byte[spec.Dim * sizeof(float)];
             using var insert = Db.Command(c, "INSERT OR REPLACE INTO doc_vec(model, passage_id, v) VALUES($m, $id, $v)",
-                ("$m", spec.Name), ("$id", 0L), ("$v", Array.Empty<byte>()));
+                ("$m", spec.Name), ("$id", 0L), ("$v", blob));
             for (var i = 0; i < part.Count; i++)
             {
                 insert.Parameters["$id"].Value = part[i].Id;
-                insert.Parameters["$v"].Value = MemoryMarshal.AsBytes(vectors.AsSpan(i * spec.Dim, spec.Dim)).ToArray();
+                MemoryMarshal.AsBytes(vectors.AsSpan(i * spec.Dim, spec.Dim)).CopyTo(blob);
                 insert.ExecuteNonQuery();
             }
             tx.Commit();
@@ -389,17 +397,25 @@ internal static class DocIndex
     /// Top k passages of one collection or all: each model's cosine ranking and the BM25 ranking, fused by RRF
     /// over each leg's top max(3k, 60) (the BM25 leg weighted by Index.LexicalWeight). Null when nothing is indexed.
     /// </summary>
-    public static List<Hit>? Hits(string root, ModelSpec[] specs, string query, int k, string? collection, bool lexical,
+    public static List<Hit>? Hits(string root, ModelSpec[]? specs, string query, int k, string? collection, bool lexical,
         Dictionary<ModelSpec, Task<Embedder>> embedders)
     {
         if (!Db.Exists(root))
         {
-            Console.Error.WriteLine("no document collections — run: memfind collection add <name> <folder>, then memfind index --docs");
+            Console.Error.WriteLine(collection is null
+                ? "no document collections — run: memfind collection add <name> <folder>, then memfind index --docs"
+                : $"no collection {collection} — see: memfind collection list");
             return null;
         }
         using var c = Db.Open(root, write: false);
-        if (!Db.Ready(c) || Convert.ToInt64(Db.Scalar(c,
-                "SELECT count(*) FROM doc_passages WHERE $c IS NULL OR collection = $c", ("$c", collection)), CultureInfo.InvariantCulture) == 0)
+        var ready = Db.Ready(c);
+        if (collection is not null && (!ready || Db.Scalar(c, "SELECT 1 FROM collections WHERE name = $c", ("$c", collection)) is null))
+        {
+            Console.Error.WriteLine($"no collection {collection} — see: memfind collection list");
+            return null;
+        }
+        if (!ready || Db.Scalar(c,
+                "SELECT 1 FROM doc_passages WHERE $c IS NULL OR collection = $c LIMIT 1", ("$c", collection)) is null)
         {
             Console.Error.WriteLine(collection is null
                 ? "no document passages — run: memfind index --docs"
@@ -409,13 +425,12 @@ internal static class DocIndex
 
         // Each leg ranks at least 60 candidates: with only 3k, a passage that one leg places first could lose to
         // any passage two legs both list near the bottom, and the result changed with -k.
+        specs ??= Models(c, collection);
         var pool = Math.Max(3 * k, 60);
         var legs = new List<(string Name, float Weight, List<(long Id, float Score)> Ranked)>();
         foreach (var spec in specs)
         {
-            var count = Convert.ToInt64(Db.Scalar(c, "SELECT count(*) FROM doc_vec WHERE model = $m", ("$m", spec.Name)),
-                CultureInfo.InvariantCulture);
-            if (count == 0)
+            if (Db.Scalar(c, "SELECT 1 FROM doc_vec WHERE model = $m LIMIT 1", ("$m", spec.Name)) is null)
             {
                 Console.Error.WriteLine($"no {spec.Key} vectors for documents — run: memfind index --docs --model {spec.Key}");
                 continue;
@@ -506,14 +521,9 @@ internal static class DocIndex
         return list;
     }
 
-    public static int Search(string root, ModelSpec[] specs, string query, int k, string? collection, bool lexical,
+    public static int Search(string root, ModelSpec[]? specs, string query, int k, string? collection, bool lexical,
         bool json, Dictionary<ModelSpec, Task<Embedder>> embedders, Stream stdout)
     {
-        if (collection is not null && Collections(root, collection).Count == 0)
-        {
-            Console.Error.WriteLine($"no collection {collection} — see: memfind collection list");
-            return 1;
-        }
         var hits = Hits(root, specs, query, k, collection, lexical, embedders);
         if (hits is null)
             return 1;
@@ -561,8 +571,10 @@ internal static class DocIndex
             if (!reader.Read())
                 continue;
             string S(int i) => reader.GetString(i);
+            var path = S(2);
+            var line = reader.GetInt32(3);
             rows.Add(new DocHit("doc", Math.Round(hit.Score, 4), S(0),
-                Path.GetFullPath(Path.Combine(S(1), S(2))), S(2), reader.GetInt32(3), reader.GetInt32(3), reader.GetInt32(4),
+                Path.GetFullPath(Path.Combine(S(1), path)), path, line, line, reader.GetInt32(4),
                 S(5), S(7), S(8), S(9), S(10), Null(S(11)), Null(S(12)), Null(S(13)), Null(S(14)), S(6), HitLeg.From(hit.Legs)));
         }
         return rows;

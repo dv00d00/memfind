@@ -291,17 +291,18 @@ if (words.Count == 1 && words[0] == "index")
     var code = 0;
     if (!docs)
     {
+        var memories = chatsOnly ? null : Store.Parse(store, sources);
         foreach (var spec in specs)
         {
-            if (!chatsOnly)
-                code = MemFind.Index.Build(store, spec, gpu, sources);
+            if (memories is not null)
+                code = MemFind.Index.Build(store, spec, gpu, memories);
             if (code == 0 && !memoryOnly)
                 code = ChatIndex.Build(store, rebuild, includeAgents, sources, spec, gpu);
             if (code != 0)
                 break;
         }
-        if (code == 0 && !chatsOnly)
-            code = TextIndex.SyncMemories(store, sources);
+        if (code == 0 && memories is not null)
+            code = TextIndex.SyncMemories(store, memories);
         if (code == 0 && !memoryOnly)
             code = TextIndex.SyncChats(store, rebuild, includeAgents, sources);
     }
@@ -352,7 +353,7 @@ if (words.Count > 0 && words[0] == "show")
         showLine,
         context,
         json,
-        includeAgents || ChatIndex.LoadState(store, specs[0]).IncludeAgents,
+        includeAgents || ChatIndex.LoadHeader(store, specs[0])?.IncludeAgents == true,
         stdout
     );
 }
@@ -376,7 +377,7 @@ try
     }
     if (docs)
         // Without --model, documents are searched with every model that has vectors for them.
-        return DocIndex.Search(store, model is null ? DocIndex.Models(store, collection) : specs, query, k, collection,
+        return DocIndex.Search(store, model is null ? null : specs, query, k, collection,
             lexical, json, embedders, stdout);
     if (chatsOnly)
         return ChatIndex.Search(store, specs, query, k, json, embedders, stdout, lexical);
@@ -495,7 +496,8 @@ static Counts Count(string store, ModelSpec spec)
 
     if (File.Exists(indexPath))
     {
-        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(indexPath));
+        using var stream = File.OpenRead(indexPath);
+        using var document = System.Text.Json.JsonDocument.Parse(stream);
         if (document.RootElement.TryGetProperty("items", out var items))
             memories = items.GetArrayLength();
         if (document.RootElement.TryGetProperty("model", out var model))

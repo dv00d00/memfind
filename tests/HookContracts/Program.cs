@@ -204,6 +204,7 @@ try
     Check(LockProbe(root) == "acquired", "disposing releases writer lock");
     MetadataContracts(root);
     TranscriptContracts();
+    ChatIndexContracts(root);
 
     // Store descriptions print whole, so long ones are what the character budget has to drop.
     var wide = Enumerable.Range(0, 3).Select(i => Memory($"w{i}.md", i + new string('x', 1400), .9f)).ToArray();
@@ -293,6 +294,15 @@ try
         Check(Db.Match("see MN.1.1 and \"x\" OR NEAR(") == "\"see\" OR \"mn 1 1\" OR \"x\" OR \"near\"",
             "inner punctuation makes a phrase, stopwords drop, FTS syntax is inert");
         Check(Db.Match("the of and") is null, "only stopwords gives no full-text leg");
+        Check(Db.Match("  foo.bar\u2003Foo.Bar\tABC   DEF", 2) == "\"foo bar\" OR \"abc\"",
+            "Unicode whitespace, deduplication and term limit");
+        foreach (var heading in new[] { null, "", "Раздел 🦊", new string('界', 8000) })
+        {
+            const string body = "Text 🍎\n行";
+            var source = heading is null ? body : $"{heading}\n{body}";
+            Check(ContentHash.Utf8(body, heading) == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source))),
+                "UTF-8 hashes match the persisted format for memory and passages");
+        }
 
         var docsRoot = Path.Combine(root, "docs-store");
         var folder = Path.Combine(root, "docs-src");
@@ -312,7 +322,37 @@ try
         DocIndex.Build(docsRoot, "spec", [], false, false);
         Check(DocIndex.Hits(docsRoot, [], "submissionAuthorityInd", 5, null, true, none)!.Count == 0
             && DocIndex.Hits(docsRoot, [], "claimDate", 5, null, true, none)!.Count == 1, "a changed file replaces its passages and full text");
-        File.Delete(Path.Combine(folder, "sub", "a.md"));
+        // Seed two models without running inference. Only a change to model input should invalidate them.
+        var file = Path.Combine(folder, "sub", "a.md");
+        using (var db = Db.Open(docsRoot, write: true))
+        {
+            foreach (var spec in both)
+                Db.Exec(db, "INSERT INTO doc_vec(model, passage_id, v) SELECT $m, id, zeroblob($bytes) FROM doc_passages",
+                    ("$m", spec.Name), ("$bytes", spec.Dim * sizeof(float)));
+        }
+        File.WriteAllText(file, "---\ntitle: A\npublisher: New\n---\n# A\n\nNow it says claimDate.\n");
+        DocIndex.Build(docsRoot, "spec", [], false, false);
+        using (var db = Db.Open(docsRoot, write: false))
+            Check((long)Db.Scalar(db, "SELECT count(*) FROM doc_vec")! == 2, "metadata-only edit keeps both vectors");
+        try
+        {
+            foreach (var spec in both)
+                Embedder.QueryVectors[spec] = new float[spec.Dim];
+            foreach (var collection in new string?[] { null, "spec" })
+                Check(DocIndex.Hits(docsRoot, null, "test", 5, collection, false, none)!.Single().Legs?.Count == 2,
+                    "automatic model selection sees both models globally and within a collection");
+        }
+        finally
+        {
+            foreach (var spec in both)
+                Embedder.QueryVectors.Remove(spec);
+        }
+        File.WriteAllText(file, "---\ntitle: Revised\npublisher: New\n---\n# A\n\nNow it says claimDate.\n");
+        DocIndex.Build(docsRoot, "spec", [], false, false);
+        using (var db = Db.Open(docsRoot, write: false))
+            Check((long)Db.Scalar(db, "SELECT count(*) FROM doc_vec")! == 0, "a title-only edit invalidates both vectors");
+        Check(DocIndex.Hits(docsRoot, [], "Revised", 5, "spec", true, none)!.Count == 1, "new title reaches full text");
+        File.Delete(file);
         DocIndex.Build(docsRoot, "spec", [], false, false);
         Check(DocIndex.Collections(docsRoot, "spec").Single().Passages == 0, "a deleted file leaves the index");
         Check(DocIndex.Remove(docsRoot, "spec") == 0 && DocIndex.Collections(docsRoot, null).Count == 0, "collection remove");
@@ -402,24 +442,77 @@ static void MetadataContracts(string root)
         // Actually omit the new field, rather than only serializing it as null.
         File.WriteAllText(path, JsonSerializer.Serialize(legacy, Ctx.Default.IndexFile).Replace("\"ts\":null,", ""));
         Check(JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!.Items.All(item => item.Timestamp is null), "legacy index remains readable");
-        Check(MemFind.Index.Build(store, spec, false, TranscriptSources.All) == 0, "legacy metadata migration");
+        Check(MemFind.Index.Build(store, spec, false, docs) == 0, "legacy metadata migration");
         var migrated = JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!;
         Check(migrated.Items.All(item => item.Timestamp is not null && item.Vec.SequenceEqual(legacy.Items[0].Vec)), "migration updates dates and reuses vectors");
         var changed = date.AddDays(-14);
         File.SetLastWriteTimeUtc(chunked, changed.UtcDateTime);
-        Check(MemFind.Index.Build(store, spec, false, TranscriptSources.All) == 0, "mtime-only reindex");
+        docs = Store.Parse(store, TranscriptSources.All);
+        Check(MemFind.Index.Build(store, spec, false, docs) == 0, "mtime-only reindex");
         var updated = JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!;
         Check(updated.Items.Where(item => item.File == chunked).All(item => item.Timestamp == changed), "mtime-only edit persisted");
         Check(updated.Items.All(item => item.Vec.SequenceEqual(legacy.Items[0].Vec)), "mtime never changes embeddings");
         var bytes = File.ReadAllText(path);
-        Check(MemFind.Index.Build(store, spec, false, TranscriptSources.All) == 0 && File.ReadAllText(path) == bytes, "unchanged metadata does not rewrite index");
-        Check(MemFind.Index.Build(store, spec, false, TranscriptSources.Claude) == 0
+        Check(MemFind.Index.Build(store, spec, false, docs) == 0 && File.ReadAllText(path) == bytes, "unchanged metadata does not rewrite index");
+        Check(MemFind.Index.Build(store, spec, false, Store.Parse(store, TranscriptSources.Claude)) == 0
             && JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!.Items.Count == 1, "claude-only rewrites the memory index without Codex items");
     }
     finally
     {
         Paths.CodexMemories = original;
         Embedder.AllowDownloads = downloads;
+    }
+}
+
+static void ChatIndexContracts(string root)
+{
+    var store = Path.Combine(root, "chats-store");
+    var sessions = Path.Combine(root, "test-sessions");
+    Directory.CreateDirectory(sessions);
+    Directory.CreateDirectory(ChatIndex.Dir(store));
+    var path = Path.Combine(sessions, "test.jsonl");
+    File.WriteAllText(path, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"fixture\"}}\n");
+    var other = Directory.CreateDirectory(Path.Combine(root, "other-sessions")).FullName;
+    var first = Path.Combine(other, "z.jsonl");
+    File.WriteAllText(first, "");
+    Check(Chats.Discover([sessions, other, sessions], true).SequenceEqual([first, path], Paths.Comparer),
+        "transcript discovery deduplicates overlapping roots and sorts all paths together");
+    var info = new FileInfo(path);
+    var spec = ModelSpec.Gemma;
+    var state = new ChatState
+    {
+        Model = spec.Name, Dim = spec.Dim, MetaVersion = ChatIndex.MetaVersion, IncludeAgents = true,
+        Sources = TranscriptSources.Codex,
+        Files = [new ChatFileState { Path = path, Length = info.Length, LastWriteUtc = info.LastWriteTimeUtc.ToString("o"), ItemsCount = 3 }],
+    };
+    File.WriteAllText(ChatIndex.StatePath(store, spec), JsonSerializer.Serialize(state, Ctx.Default.ChatState));
+    var vectors = new float[3 * spec.Dim];
+    vectors[spec.Dim] = 1f;
+    vectors[2 * spec.Dim] = .5f;
+    File.WriteAllBytes(ChatIndex.VecPath(store, spec), System.Runtime.InteropServices.MemoryMarshal.AsBytes(vectors.AsSpan()));
+    var text = new string('a', 70000) + "界";
+    File.WriteAllText(ChatIndex.MetaPath(store, spec), new string(' ', 65530) + "{}\n"
+        + JsonSerializer.Serialize(new { text }) + "\r\n{\"text\":\"last\"}");
+    var original = Paths.CodexSessions;
+    try
+    {
+        Paths.CodexSessions = sessions;
+        Embedder.QueryVectors[spec] = vectors[spec.Dim..(2 * spec.Dim)];
+        var hits = ChatIndex.Hits(store, [spec], "test", 2, [])!;
+        Check(hits.Count == 2 && hits[0].Row.Text == text && hits[1].Row.Text == "last",
+            "metadata lookup handles skipped rows, block boundaries, CRLF and a final row without LF");
+        var unavailable = spec with { Files = [], ModelFile = "missing-test-model.onnx" };
+        Check(ChatIndex.Build(store, false, true, TranscriptSources.Codex, unavailable, false) == 0,
+            "unchanged transcripts need no model");
+        File.Delete(path);
+        Check(ChatIndex.Build(store, false, true, TranscriptSources.Codex, unavailable, false) == 0
+            && ChatIndex.LoadState(store, spec).Files.Count == 0 && ChatIndex.Size(ChatIndex.VecPath(store, spec)) == 0,
+            "removal-only compaction persists empty state without loading a model");
+    }
+    finally
+    {
+        Paths.CodexSessions = original;
+        Embedder.QueryVectors.Remove(spec);
     }
 }
 

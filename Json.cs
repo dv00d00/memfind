@@ -5,6 +5,7 @@ namespace MemFind;
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(IndexFile))]
 [JsonSerializable(typeof(ChatState))]
+[JsonSerializable(typeof(ChatHeader))]
 [JsonSerializable(typeof(MemoryHit))]
 [JsonSerializable(typeof(ChatHit))]
 [JsonSerializable(typeof(Show.Shown))]

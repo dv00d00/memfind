@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -129,15 +128,13 @@ internal static partial class ContextHook
         bool hostGpu)
     {
         // Runs on the work task, so an open stdin is bounded by the caller's deadline.
-        string input;
-        using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
-            input = reader.ReadToEnd();
+        using var input = Console.OpenStandardInput();
         using var document = JsonDocument.Parse(input);
         var evt = document.RootElement;
         var prompt = Get(evt, "prompt");
         if (Get(evt, "hook_event_name") != "UserPromptSubmit"
             || HarnessMade(prompt)
-            || prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 3)
+            || prompt.AsSpan().SplitAny(stackalloc Range[3], ReadOnlySpan<char>.Empty, StringSplitOptions.RemoveEmptyEntries) < 3)
             return null;
 
         var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -198,7 +195,7 @@ internal static partial class ContextHook
             var info = new FileInfo(file);
             key.Append('|').Append(info.Exists ? info.Length : -1).Append('|').Append(info.LastWriteTimeUtc.Ticks);
         }
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..12];
+        return ContentHash.Utf8(key.ToString())[..12];
     }
 
     /// <summary>The query vector from a running `memfind serve` for this model, or null to embed in-process.</summary>
@@ -227,13 +224,13 @@ internal static partial class ContextHook
                 }
                 return null;
             }
-            var text = StrictUtf8.GetBytes(query);
+            var length = StrictUtf8.GetByteCount(query);
+            var message = new byte[4 + length];
+            BinaryPrimitives.WriteInt32LittleEndian(message, length);
+            StrictUtf8.GetBytes(query, message.AsSpan(4));
             using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
                 PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
             pipe.Connect(ConnectMs);
-            var message = new byte[4 + text.Length];
-            BinaryPrimitives.WriteInt32LittleEndian(message, text.Length);
-            text.CopyTo(message, 4);
             using var reply = new CancellationTokenSource(ReplyMs);
             pipe.WriteAsync(message, reply.Token).AsTask().GetAwaiter().GetResult();
             var bytes = new byte[spec.Dim * sizeof(float)];
@@ -301,7 +298,7 @@ internal static partial class ContextHook
         specs.All(spec => spec.Files.All(file => Ready(Path.Combine(cache, spec.Name, file.File)))
             && (Ready(Index.PathFor(store, spec)) || Ready(ChatIndex.VecPath(store, spec))));
 
-    private static bool Ready(string file) => File.Exists(file) && new FileInfo(file).Length > 0;
+    private static bool Ready(string file) => new FileInfo(file) is { Exists: true, Length: > 0 };
 
     // The gate is each model's cosine against its own floor; RRF scores are only for ordering.
     internal static double? Similarity(float score, List<Index.Leg>? legs, ModelSpec[] specs)
@@ -340,29 +337,33 @@ internal static partial class ContextHook
         {
             if (count == k)
                 break;
-            if (!bodies.Add(Collapse(item.Description.Length > 0 ? item.Description : item.Title)))
+            var description = Collapse(item.Description);
+            if (!bodies.Add(item.Description.Length > 0 ? description : Collapse(item.Title)))
                 continue;
             // Codex memory passages are chunks of a longer file: anchor and shorten them like chat text.
             lines.Add(item.Line > 0
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(item.Description)}")
+                    $"  {similarity:0.00}  memory  {item.File}:{item.Line}  {item.Title} - {Shorten(description)}")
                 : string.Create(CultureInfo.InvariantCulture,
                     $"  {similarity:0.00}  memory  {item.File}  {item.Title} - {item.Description}"));
             count++;
         }
 
         count = 0;
+        string? transcriptPath = null;
         foreach (var (row, similarity) in Gated(chats, row => Timestamp(row.Ts), specs, recency, clock))
         {
             if (count == k)
                 break;
             if ((session.Length > 0 && row.Session == session)
-                || (transcript.Length > 0 && Paths.Comparer.Equals(Path.GetFullPath(row.Path), Path.GetFullPath(transcript)))
-                || !bodies.Add(Collapse(row.Text)))
+                || (transcript.Length > 0 && Paths.Comparer.Equals(Path.GetFullPath(row.Path), transcriptPath ??= Path.GetFullPath(transcript))))
+                continue;
+            var body = Collapse(row.Text);
+            if (!bodies.Add(body))
                 continue;
             var date = Timestamp(row.Ts)?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row.Ts;
             lines.Add(string.Create(CultureInfo.InvariantCulture,
-                $"  {similarity:0.00}  {row.Source,-6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(row.Text)}"));
+                $"  {similarity:0.00}  {row.Source,-6}  {row.Path}:{row.Line}  {date} {row.Role} [{row.Cwd}] - {Shorten(body)}"));
             count++;
         }
 
@@ -397,7 +398,6 @@ internal static partial class ContextHook
 
     private static string Shorten(string text)
     {
-        text = Collapse(text);
         // A lone high surrogate would make the JSON writer throw and drop the whole context.
         return text.Length > 160 ? text[..(char.IsHighSurrogate(text[159]) ? 159 : 160)] + "..." : text;
     }

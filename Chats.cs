@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 
 namespace MemFind;
@@ -42,13 +43,15 @@ internal static class Chats
     /// <summary>A single line longer than this is skipped rather than buffered.</summary>
     public const int MaxLineBytes = 1 << 26;
 
-    public static List<string> Discover(string root, bool includeAgents)
+    public static List<string> Discover(IEnumerable<string> roots, bool includeAgents)
     {
         var files = new List<string>();
-        if (Directory.Exists(root))
-            Walk(root, includeAgents, files);
-        files.Sort(StringComparer.OrdinalIgnoreCase);
-        return files;
+        foreach (var root in roots)
+            if (Directory.Exists(root))
+                Walk(root, includeAgents, files);
+        return files.Distinct(Paths.Comparer)
+            .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
+            .OrderBy(path => path, Paths.Comparer).ToList();
     }
 
     private static void Walk(string dir, bool includeAgents, List<string> files)
@@ -103,9 +106,23 @@ internal static class Chats
             stream.Position = from;
         }
 
-        var buffer = new byte[ReadChunk];
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadChunk);
+        try
+        {
+            ReadStream(stream, buffer, relative, fromLine, includeAgents, embedder, result, transcript);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void ReadStream(Stream stream, byte[] buffer, string relative, long fromLine, bool includeAgents,
+        Embedder? embedder, ParseResult result, Transcript transcript)
+    {
         var filled = 0;
-        var consumed = from;
+        var consumed = result.Consumed;
 
         while (true)
         {
@@ -160,12 +177,11 @@ internal static class Chats
 
             consumed += start;
             filled -= start;
-            if (filled > 0)
+            if (filled > 0 && start > 0)
                 Buffer.BlockCopy(buffer, start, buffer, 0, filled);
         }
 
         result.Consumed = consumed;
-        return result;
     }
 
     private static void ReadLine(
@@ -523,7 +539,7 @@ internal static class Chats
             text =
                 end < 0
                     ? text[..start]
-                    : text[..start] + text[(end + "</system-reminder>".Length)..];
+                    : string.Concat(text.AsSpan(0, start), text.AsSpan(end + "</system-reminder>".Length));
         }
 
         return text.Trim();
@@ -545,9 +561,9 @@ internal static class Chats
             }
 
             var end = FindBreak(text, pos);
-            var chunk = text[pos..end].Trim();
+            var chunk = text.AsSpan(pos, end - pos).Trim();
             if (chunk.Length >= minChars)
-                chunks.Add(chunk);
+                chunks.Add(chunk.ToString());
             pos = end;
         }
 

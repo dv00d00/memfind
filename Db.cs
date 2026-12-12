@@ -22,7 +22,7 @@ internal static class Db
 
     public static string PathFor(string root) => Path.Combine(root, ".memfind", "memfind.db");
 
-    public static bool Exists(string root) => File.Exists(PathFor(root)) && new FileInfo(PathFor(root)).Length > 0;
+    public static bool Exists(string root) => new FileInfo(PathFor(root)) is { Exists: true, Length: > 0 };
 
     /// <summary>Opens the store's database, creating the file and schema when <paramref name="write"/> is set.</summary>
     public static SqliteConnection Open(string root, bool write, int busyMs = 30000)
@@ -154,11 +154,13 @@ internal static class Db
     {
         var terms = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var word in query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        var parts = new List<string>();
+        var part = new StringBuilder();
+        foreach (var range in query.AsSpan().SplitAny(ReadOnlySpan<char>.Empty))
         {
-            var parts = new List<string>();
-            var part = new StringBuilder();
-            foreach (var ch in word)
+            parts.Clear();
+            part.Clear();
+            foreach (var ch in query.AsSpan(range))
             {
                 if (char.IsLetterOrDigit(ch))
                 {
@@ -177,7 +179,7 @@ internal static class Db
                 continue;
             if (parts.Count == 1 && Stopwords.Contains(parts[0]))
                 continue;
-            var term = "\"" + string.Join(' ', parts) + "\"";
+            var term = $"\"{string.Join(' ', parts)}\"";
             if (seen.Add(term))
                 terms.Add(term);
             if (terms.Count == maxTerms)

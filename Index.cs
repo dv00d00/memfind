@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -62,16 +60,22 @@ internal static class Index
     private static IndexFile? Load(string path)
     {
         if (!Loaded.TryGetValue(path, out var index))
-            Loaded[path] = index = File.Exists(path)
-                ? JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)
-                : null;
+            Loaded[path] = index = Read(path);
         return index;
+    }
+
+    private static IndexFile? Read(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        using var stream = File.OpenRead(path);
+        return JsonSerializer.Deserialize(stream, Ctx.Default.IndexFile);
     }
 
     public static string PathFor(string root, ModelSpec spec) =>
         System.IO.Path.Combine(root, ".memfind", $"index{spec.Suffix}.json");
 
-    public static int Build(string root, ModelSpec spec, bool gpu, TranscriptSources sources)
+    public static int Build(string root, ModelSpec spec, bool gpu, IReadOnlyList<MemoryDoc> docs)
     {
         if (!Directory.Exists(root))
         {
@@ -80,8 +84,6 @@ internal static class Index
         }
 
         var sw = Stopwatch.StartNew();
-        var docs = Store.Parse(root, sources);
-
         var path = PathFor(root, spec);
         var old = LoadExisting(path);
         var reusable = BuildReusable(old, spec);
@@ -91,7 +93,8 @@ internal static class Index
 
         foreach (var doc in docs)
         {
-            var hash = HashText(doc.Text);
+            var text = doc.Text;
+            var hash = ContentHash.Utf8(text);
             var item = new IndexItem
             {
                 File = doc.File,
@@ -106,7 +109,7 @@ internal static class Index
             if (reusable is not null && reusable.TryGetValue((doc.File, hash), out var reused))
                 item.Vec = reused.Vec;
             else
-                pending.Add((items.Count, doc.Text));
+                pending.Add((items.Count, text));
 
             items.Add(item);
         }
@@ -155,7 +158,8 @@ internal static class Index
         };
 
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(index, Ctx.Default.IndexFile));
+        using (var stream = File.Create(tmp))
+            JsonSerializer.Serialize(stream, index, Ctx.Default.IndexFile);
         File.Move(tmp, path, overwrite: true);
 
         sw.Stop();
@@ -167,11 +171,9 @@ internal static class Index
 
     private static IndexFile? LoadExisting(string path)
     {
-        if (!File.Exists(path))
-            return null;
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile);
+            return Read(path);
         }
         catch
         {
@@ -188,7 +190,7 @@ internal static class Index
         if (old is null || old.Model != spec.Name || old.Dim != spec.Dim)
             return null;
 
-        var map = new Dictionary<(string, string), IndexItem>();
+        var map = new Dictionary<(string, string), IndexItem>(old.Items.Count);
         foreach (var item in old.Items)
             if (item.TextHash.Length > 0)
                 map.TryAdd((item.File, item.TextHash), item);
@@ -216,9 +218,6 @@ internal static class Index
         }
         return true;
     }
-
-    private static string HashText(string text) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     private static List<(IndexItem Item, float Score)>? Rank(
         string root,

@@ -161,7 +161,7 @@ internal sealed class Embedder : IDisposable
     private readonly string[] _inputNames;
     // Inputs of other modalities (EmbeddingGemma 2's image/video/audio features), fed as empty tensors.
     private readonly (string Name, int[] Dims)[] _emptyInputs;
-    private readonly string _outputName;
+    private readonly string[] _outputNames;
     private readonly int _sepId;
     private readonly int _padId;
     private string? _query;
@@ -206,7 +206,7 @@ internal sealed class Embedder : IDisposable
                     $"model input {input.Key} ({input.Value.ElementDataType} [{string.Join(',', input.Value.Dimensions)}]) is not supported"))
             .ToArray();
 
-        _outputName = spec.OutputName;
+        _outputNames = [spec.OutputName];
         _sepId = spec.SepId;
         _padId = spec.PadId;
     }
@@ -545,7 +545,7 @@ internal sealed class Embedder : IDisposable
             maxLen = Math.Max(maxLen, batch[offset + i].Length);
 
         var dims = new[] { count, maxLen };
-        var inputs = new List<NamedOnnxValue>(_inputNames.Length);
+        var inputs = new List<NamedOnnxValue>(_inputNames.Length + _emptyInputs.Length);
 
         foreach (var name in _inputNames)
         {
@@ -566,8 +566,7 @@ internal sealed class Embedder : IDisposable
                     {
                         var len = batch[offset + i].Length;
                         var row = i * maxLen;
-                        for (var j = 0; j < len; j++)
-                            data[row + j] = 1L;
+                        data.AsSpan(row, len).Fill(1L);
                     }
                     break;
                 default:
@@ -578,17 +577,12 @@ internal sealed class Embedder : IDisposable
         foreach (var (name, empty) in _emptyInputs)
             inputs.Add(NamedOnnxValue.CreateFromTensor(name, new DenseTensor<float>(Array.Empty<float>(), empty)));
 
-        using var results = session.Run(inputs, new[] { _outputName });
+        using var results = session.Run(inputs, _outputNames);
         var tensor = results.First().AsTensor<float>();
 
         if (tensor is DenseTensor<float> dense)
         {
-            var span = dense.Buffer.Span;
-            for (var i = 0; i < count; i++)
-            {
-                var row = span.Slice(i * Dim, Dim);
-                row.CopyTo(destination.AsSpan((destinationIndex + i) * Dim, Dim));
-            }
+            dense.Buffer.Span[..(count * Dim)].CopyTo(destination.AsSpan(destinationIndex * Dim));
         }
         else
         {

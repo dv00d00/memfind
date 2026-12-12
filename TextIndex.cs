@@ -11,12 +11,11 @@ namespace MemFind;
 /// </summary>
 internal static class TextIndex
 {
-    public static int SyncMemories(string root, TranscriptSources sources)
+    public static int SyncMemories(string root, IReadOnlyList<MemoryDoc> docs)
     {
         if (!Directory.Exists(root))
             return 0;
         var sw = Stopwatch.StartNew();
-        var docs = Store.Parse(root, sources);
         using var c = Db.Open(root, write: true);
         using var tx = c.BeginTransaction();
         Db.Exec(c, "DELETE FROM memory_fts");
@@ -89,10 +88,7 @@ internal static class TextIndex
             while (reader.Read())
                 known[reader.GetString(0)] = (reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
 
-        var files = roots.SelectMany(path => Chats.Discover(path, includeAgents))
-            .Distinct(Paths.Comparer)
-            .Where(path => includeAgents || !Transcript.Inspect(path).Agent)
-            .OrderBy(path => path, Paths.Comparer).ToList();
+        var files = Chats.Discover(roots, includeAgents);
         var present = new HashSet<string>(Paths.Comparer);
         var work = new List<(string Path, long From, long FromLine, long Length, string LastWrite, bool Replace)>();
         foreach (var path in files)
