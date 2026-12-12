@@ -274,10 +274,14 @@ internal sealed class Embedder : IDisposable
         options.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
         options.IntraOpNumThreads = threads;
         options.InterOpNumThreads = 1;
-        if (query)
+        var cuda = gpu && TryEnableCuda(options);
+        // Gemma uses constant INT8 weights feeding FP32 ops. Let ORT fold their
+        // dequantization once and prepack the same graph for indexing and queries.
+        if (!cuda && spec == ModelSpec.Gemma)
+            options.AddSessionConfigEntry("session.disable_quant_qdq", "1");
+        else if (query)
             options.AddSessionConfigEntry("session.disable_prepacking", "1");
 
-        var cuda = gpu && TryEnableCuda(options);
         if (cuda)
             Console.Error.WriteLine($"cuda enabled, batch {GpuBatchSize}");
 
@@ -334,7 +338,7 @@ internal sealed class Embedder : IDisposable
             [@"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"]
         );
 
-        // What onnxruntime_providers_cuda.dll (ORT 1.30, CUDA 13) imports; one missing fails the provider.
+        // Check the CUDA 13 runtime libraries before enabling the provider.
         var missing = CudaLibraries.Where(dll => !File.Exists(Path.Combine(cuda ?? "", dll))).ToList();
         if (cudnn is null)
             missing.Add("cudnn64_9.dll");

@@ -8,7 +8,7 @@ One NativeAOT executable, no service, no server. Embeddings run locally; model w
 Requires the .NET 10 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
 Windows and Linux retain the GPU package (CPU inference also works with it).
 Intel macOS selects ONNX Runtime 1.23.2 because the newer packages no longer contain
-`osx-x64` native binaries; Apple Silicon keeps 1.30.0.
+`osx-x64` native binaries; Apple Silicon uses 1.32.0.
 
 ```sh
 dotnet build -c Release
@@ -276,6 +276,40 @@ external to the graph, so both `.onnx` files must keep their published names and
 Each model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
 and 512/256 token caps are shared, so the chat chunking means the same thing under either.
 
+For `gemma` on CPU, indexing and queries both use the same ONNX file, enable prepacking,
+and set `session.disable_quant_qdq=1` so ONNX Runtime can fold constant dequantizations
+when loading the session. This trades startup work for faster repeated calls.
+
+### Optional Gather-first patch for EmbeddingGemma 300M INT8
+
+The [tested export](https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/tree/5090578d9565bb06545b4552f76e6bc2c93e4a66)
+dequantizes the entire 262144 × 768 token table before `Gather`. That produces a
+768 MiB FP32 table. [The patch](tools/gemma_gather_first.py) gathers INT8 rows using
+`input_ids` first, then converts just those rows to FP32. A 12-token input needs
+36 KiB for that output. Padding tokens are included. The reorder is valid because
+the table shares a single scale and zero point.
+
+Run once after the model download, between indexing jobs. Python 3.11+ and the
+`onnx` package are needed only for patching. On Windows in PowerShell:
+
+```powershell
+python -m pip install onnx==1.23.2
+$model = "$env:LOCALAPPDATA\memfind\embeddinggemma-300m-int8\model_quantized.onnx"
+python tools/gemma_gather_first.py $model
+```
+
+The script checks SHA-256 for the original graph and external weights, verifies
+the new graph and replaces only the `.onnx` file. It keeps the original alongside
+it as `.original-172efde319fe`. Repeating the command is safe. Unknown exports
+are rejected. To undo, run `python tools/gemma_gather_first.py $model --restore`.
+
+New sessions use the changed file. Already loaded sessions keep their previous
+graph. To build a fresh chat index with the same graph used for search, run
+`memfind index --chats-only --model gemma --rebuild` after patching. Run
+`python tests/smoke.py` after a Release build to exercise the full model in ONNX
+Runtime. The standard ONNX checker alone cannot validate the original export's
+`SimplifiedLayerNormalization` operator.
+
 ### `--model gemma,gemma2`
 
 Each leg is searched separately and the rankings are fused with RRF,
@@ -286,8 +320,7 @@ one line to stderr and is skipped; with no legs left the query exits 1.
 ### `--gpu`
 
 `index --gpu` tries CUDA auto-detection on Windows and reports CPU fallback elsewhere. The package is `Microsoft.ML.OnnxRuntime.Gpu`,
-which costs 178 MB of `onnxruntime_providers_cuda.dll` in the publish output (245 MB total, against
-23 MB for the CPU-only build).
+which includes a 187 MiB `onnxruntime_providers_cuda.dll` on Windows x64.
 
 cuDNN 9 ships separately from that package and a missing one surfaces as `NOT_IMPLEMENTED` on the
 first `Run`, too late to fall back — so both directories are located up front and put on `PATH`,
@@ -296,7 +329,7 @@ and the provider is only appended when they are found. Searched, in order: `%MEM
 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA` for `cudart64_13.dll`. Not found prints
 `cuda unavailable (...), using cpu`. cuDNN comes from
 <https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/> — take the
-`_cuda13` archive, since ORT 1.30's provider imports `cublas64_13.dll`, and only its `bin\*.dll`
+`_cuda13` archive, since ORT 1.32's provider imports `cublas64_13.dll`, and only its `bin\*.dll`
 are needed.
 
 When `--gpu` cannot load CUDA, `index` prints a `WARNING:` line that names every missing library
