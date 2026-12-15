@@ -207,7 +207,7 @@ internal static class DocIndex
                 continue;
             }
 
-            Sync(c, name, folder, rebuild);
+            Sync(c, name, folder, rebuild, reuseVectors: !rebuild || !embed);
         }
 
         var embedders = new Dictionary<ModelSpec, Embedder>();
@@ -246,7 +246,7 @@ internal static class DocIndex
     }
 
     /// <summary>Brings passages and full text in line with the folder; vectors of unchanged passage text are kept.</summary>
-    private static void Sync(SqliteConnection c, string name, string folder, bool rebuild)
+    private static void Sync(SqliteConnection c, string name, string folder, bool rebuild, bool reuseVectors)
     {
         var sw = Stopwatch.StartNew();
         var known = new Dictionary<string, (long Id, long Length, string LastWrite, string Sha)>(Paths.Comparer);
@@ -286,12 +286,23 @@ internal static class DocIndex
             }
 
             var parsed = Docs.Parse(Encoding.UTF8.GetString(bytes));
+            var title = parsed.Get("title") is { Length: > 0 } t ? t : Path.GetFileNameWithoutExtension(file);
             using var tx = c.BeginTransaction();
-            // Vectors of passages whose text survives the edit are carried over to the new rows.
             var reuse = new Dictionary<string, byte[]>();
-            if (old.Id != 0)
+            // The embedded heading includes the title. An explicit --docs rebuild repairs old vectors.
+            if (reuseVectors && old.Id != 0)
             {
-                using (var command = Db.Command(c, "SELECT p.hash, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id WHERE p.file_id = $f", ("$f", old.Id)))
+                using (
+                    var command = Db.Command(
+                        c,
+                        """
+                        SELECT p.hash, v.v FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id
+                        JOIN doc_files f ON f.id = p.file_id WHERE f.id = $f AND f.title = $title
+                        """,
+                        ("$f", old.Id),
+                        ("$title", title)
+                    )
+                )
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
@@ -299,7 +310,10 @@ internal static class DocIndex
                         reuse.TryAdd(reader.GetString(0), (byte[])reader.GetValue(1));
                     }
                 }
+            }
 
+            if (old.Id != 0)
+            {
                 DropFile(c, old.Id);
             }
 
@@ -316,7 +330,7 @@ internal static class DocIndex
                     ("$l", info.Length),
                     ("$w", lastWrite),
                     ("$s", sha),
-                    ("$title", parsed.Get("title") is { Length: > 0 } t ? t : Path.GetFileNameWithoutExtension(file)),
+                    ("$title", title),
                     ("$pub", parsed.Get("publisher")),
                     ("$url", parsed.Get("source_url")),
                     ("$cap", parsed.Get("captured")),
@@ -342,7 +356,6 @@ internal static class DocIndex
             );
             using var fts = Db.Command(c, "INSERT INTO doc_fts(rowid, heading, text) VALUES($id, $h, $t)", ("$id", 0L), ("$h", ""), ("$t", ""));
             using var vec = Db.Command(c, "INSERT INTO doc_vec(passage_id, v) VALUES($id, $v)", ("$id", 0L), ("$v", Array.Empty<byte>()));
-            var title = (string)Db.Scalar(c, "SELECT title FROM doc_files WHERE id = $id", ("$id", fileId))!;
             foreach (var passage in parsed.Passages)
             {
                 var hash = Hash(passage);
@@ -484,11 +497,12 @@ internal static class DocIndex
             embedder.EmbedMany(tokens, vectors);
 
             using var tx = c.BeginTransaction();
-            using var insert = Db.Command(c, "INSERT OR REPLACE INTO doc_vec(passage_id, v) VALUES($id, $v)", ("$id", 0L), ("$v", Array.Empty<byte>()));
+            var packed = new byte[spec.Dim];
+            using var insert = Db.Command(c, "INSERT OR REPLACE INTO doc_vec(passage_id, v) VALUES($id, $v)", ("$id", 0L), ("$v", packed));
             for (var i = 0; i < part.Count; i++)
             {
                 insert.Parameters["$id"].Value = part[i].Id;
-                insert.Parameters["$v"].Value = SqliteVectors.Quantize(vectors.AsSpan(i * spec.Dim, spec.Dim));
+                SqliteVectors.Quantize(vectors.AsSpan(i * spec.Dim, spec.Dim), packed);
                 insert.ExecuteNonQuery();
             }
 
@@ -513,13 +527,27 @@ internal static class DocIndex
     {
         if (!SearchDatabase.Exists(root))
         {
-            Console.Error.WriteLine("no document collections — run: memfind collection add <name> <folder>, then memfind index --docs");
+            Console.Error.WriteLine(
+                collection is null
+                    ? "no document collections — run: memfind collection add <name> <folder>, then memfind index --docs"
+                    : $"no collection {collection} — see: memfind collection list"
+            );
             return null;
         }
 
         using var c = SearchDatabase.Open(root, false);
-        if (!SearchDatabase.Ready(c) || Convert.ToInt64(Db.Scalar(c, "SELECT count(*) FROM doc_passages WHERE $c IS NULL OR collection = $c", ("$c", collection))) == 0)
+        var ready = SearchDatabase.Ready(c);
+        if (
+            !ready
+            || Db.Scalar(c, collection is null ? "SELECT 1 FROM doc_passages LIMIT 1" : "SELECT 1 FROM doc_passages WHERE collection = $c LIMIT 1", ("$c", collection)) is null
+        )
         {
+            if (collection is not null && (!ready || Db.Scalar(c, "SELECT 1 FROM collections WHERE name = $c", ("$c", collection)) is null))
+            {
+                Console.Error.WriteLine($"no collection {collection} — see: memfind collection list");
+                return null;
+            }
+
             Console.Error.WriteLine(
                 collection is null
                     ? "no document passages — run: memfind index --docs"
@@ -532,7 +560,20 @@ internal static class DocIndex
         // any passage two legs both list near the bottom, and the result changed with -k.
         var pool = Math.Max(3 * k, 60);
         var legs = new List<(string Name, float Weight, List<(long Id, float Score)> Ranked)>();
-        if (!SearchDatabase.HasModel(c, spec) || (long)Db.Scalar(c, "SELECT EXISTS (SELECT 1 FROM doc_vec)")! == 0)
+        if (
+            !SearchDatabase.HasModel(c, spec)
+            || Db.Scalar(
+                c,
+                collection is null
+                    ? "SELECT 1 FROM doc_vec LIMIT 1"
+                    : """
+                    SELECT 1 FROM doc_passages p JOIN doc_vec v ON v.passage_id = p.id
+                    WHERE p.collection = $c LIMIT 1
+                    """,
+                ("$c", collection)
+            )
+                is null
+        )
         {
             Console.Error.WriteLine($"no {spec.Key} vectors for documents — run: memfind index --docs --model {spec.Key}");
         }
@@ -640,12 +681,6 @@ internal static class DocIndex
         Stream stdout
     )
     {
-        if (collection is not null && Collections(root, collection).Count == 0)
-        {
-            Console.Error.WriteLine($"no collection {collection} — see: memfind collection list");
-            return 1;
-        }
-
         var hits = Hits(root, spec, query, k, collection, lexical, embedders);
         if (hits is null)
         {

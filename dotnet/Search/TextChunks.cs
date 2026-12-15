@@ -12,22 +12,11 @@ internal static class TextChunks
 
         while (pos < text.Length)
         {
-            if (text.Length - pos <= MaxChars)
-            {
-                var tail = text[pos..].Trim();
-                if (tail.Length >= minChars)
-                {
-                    chunks.Add(tail);
-                }
-
-                break;
-            }
-
-            var end = FindBreak(text, pos);
-            var chunk = text[pos..end].Trim();
+            var end = text.Length - pos <= MaxChars ? text.Length : FindBreak(text, pos);
+            var chunk = text.AsSpan(pos, end - pos).Trim();
             if (chunk.Length >= minChars)
             {
-                chunks.Add(chunk);
+                chunks.Add(chunk.ToString());
             }
 
             pos = end;

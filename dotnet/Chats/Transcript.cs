@@ -18,7 +18,7 @@ internal sealed record Transcript(bool Codex, bool Agent, string Session, string
     public static Transcript Inspect(string path)
     {
         var agent = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part.Equals("subagents", StringComparison.OrdinalIgnoreCase));
-        using var stream = TranscriptFiles.Open(path);
+        using var stream = TranscriptFiles.Open(path, bufferSize: 4096);
         var transcript = new Transcript(false, agent, "", "");
         Jsonl.ReadHeader(stream, 3 * 65536 + 4, line => transcript = InspectHeader(line, agent));
         return transcript;

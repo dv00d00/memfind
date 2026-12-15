@@ -642,6 +642,12 @@ internal static class ChatIndex
         return new Row(source, score, file, line, uuid, chunk, session, cwd, role, ts, Path.GetFileName(cwd), session.Length >= 8 ? session[..8] : session, time, text);
     }
 
+    internal static ChatHit ToHit((Row Row, float Score, List<RankFusion.Leg>? Legs) item)
+    {
+        var (row, score, legs) = item;
+        return new ChatHit(row.Source, Math.Round(score, 4), row.Path, row.Line, row.Uuid, row.Chunk, row.Session, row.Cwd, row.Role, row.Ts, row.Text, HitLeg.From(legs));
+    }
+
     public static int Search(string root, ModelSpec spec, string query, int k, bool json, Dictionary<ModelSpec, Task<Embedder>> embedders, Stream stdout, bool lexical = false)
     {
         var hits = Hits(root, spec, query, k, embedders, lexical);
@@ -652,22 +658,9 @@ internal static class ChatIndex
 
         if (json)
         {
-            foreach (var (row, score, legs) in hits)
+            foreach (var item in hits)
             {
-                var hit = new ChatHit(
-                    row.Source,
-                    Math.Round(score, 4),
-                    row.Path,
-                    row.Line,
-                    row.Uuid,
-                    row.Chunk,
-                    row.Session,
-                    row.Cwd,
-                    row.Role,
-                    row.Ts,
-                    row.Text,
-                    HitLeg.From(legs)
-                );
+                var hit = ToHit(item);
                 JsonSerializer.Serialize(stdout, hit, Ctx.Default.ChatHit);
                 stdout.WriteByte((byte)'\n');
             }

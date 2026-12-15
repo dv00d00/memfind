@@ -13,6 +13,7 @@ using Index = MemFind.Memories.Index;
 var store = Store.DefaultRoot;
 var k = 5;
 var words = new List<string>();
+var literalQuery = false;
 
 var chatsOnly = false;
 var memoryOnly = false;
@@ -37,7 +38,15 @@ for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "--help" or "-h" or "/?":
+        case "--":
+            literalQuery = true;
+            words.AddRange(args[(i + 1)..]);
+            i = args.Length;
+            break;
+
+        case "--help"
+        or "-h"
+        or "/?":
             Usage();
             return 0;
 
@@ -293,9 +302,10 @@ if (words.Count == 0)
     return 0;
 }
 
+var command = literalQuery ? null : words[0];
 using var stdout = new BufferedStream(Console.OpenStandardOutput());
 
-if (words[0] == "backfill-hits")
+if (command == "backfill-hits")
 {
     if (words.Count > 2)
     {
@@ -307,18 +317,18 @@ if (words[0] == "backfill-hits")
     return HistoryBackfill.Run(store, database, sources, includeAgents, fullBackfill);
 }
 
-if (words.Count == 1 && words[0] == "context-hook")
+if (words.Count == 1 && command == "context-hook")
 // The hook's own default is three hits per source, not the CLI's five.
 {
     return ContextHook.Run(store, [spec], recency, args.Contains("-k") ? k : 3, budgetMs, stdout, hookFts, gpu);
 }
 
-if (words.Count == 1 && words[0] == "serve")
+if (words.Count == 1 && command == "serve")
 {
-    return ContextHook.Serve(idleMinutes, spec, gpu);
+    return QueryHost.Serve(store, idleMinutes, spec, gpu);
 }
 
-if (words.Count == 1 && words[0] == "index")
+if (words.Count == 1 && command == "index")
 {
     Directory.CreateDirectory(store);
     using var indexLock = IndexLock.TryAcquire(store);
@@ -367,7 +377,7 @@ if (words.Count == 1 && words[0] == "index")
     return code;
 }
 
-if (words.Count > 0 && words[0] == "collection")
+if (command == "collection")
 {
     if (words.Count == 4 && words[1] == "add")
     {
@@ -388,12 +398,12 @@ if (words.Count > 0 && words[0] == "collection")
     return 2;
 }
 
-if (words.Count == 1 && words[0] == "stats")
+if (words.Count == 1 && command == "stats")
 {
     return IndexStats.Run(store, json, stdout);
 }
 
-if (words.Count > 0 && words[0] == "show")
+if (command == "show")
 {
     if (words.Count != 2)
     {
@@ -474,6 +484,7 @@ static void Usage()
           memfind index [options]              build both indexes (<store>/.memfind/)
           memfind <query words...> [-k N]      search memories, chats and agent chats; default k=5
           memfind ... --model gemma            which model to index/search with
+          memfind [options] -- <query>         treat all following words as search text
           memfind <query words...> --chats     search chat transcripts only (main and agent)
           memfind <query words...> --memories  search memories only
           memfind show <file>:<line> [-c N]    print that transcript message, or document passage, in full
@@ -487,7 +498,7 @@ static void Usage()
                                                (index does this too); --full re-reads whole transcripts
           memfind context-hook [options]       Claude Code / Codex prompt hook (stdin/stdout JSON);
                                                --model defaults to gemma, -k to 3 per source
-          memfind serve [--idle-minutes N]     keep gemma's query session loaded for context-hook;
+          memfind serve [--idle-minutes N]     keep the model warm for chat search and context-hook;
                                                context-hook starts it when absent; exits after
                                                N idle minutes (default 30)
           memfind --help                       this screen

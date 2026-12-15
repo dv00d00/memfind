@@ -136,25 +136,54 @@ internal sealed class GemmaModel : IDisposable
 
         Expect(g.Inputs.SequenceEqual(["input_ids", "attention_mask"]), "inputs are input_ids, attention_mask");
 
-        // Embedding: Gather(DequantizeLinear(table), input_ids) * constant.
         var gather = g.Node("/model/embed_tokens/Gather");
-        Expect(gather.Op == "Gather" && gather.Inputs[1] == "input_ids", "Gather reads input_ids");
-        var embedDq = g.Producers[gather.Inputs[0]];
-        Expect(embedDq.Op == "DequantizeLinear", "token table is dequantized");
-        var tokenTable = g.Initializers[embedDq.Inputs[0]];
+        Expect(
+            gather.Op == "Gather"
+                && gather.Domain == ""
+                && gather.Attributes.Count == 0
+                && gather.Inputs.Count == 2
+                && gather.Outputs.Count == 1
+                && gather.Inputs[1] == "input_ids",
+            "Gather reads input_ids along axis 0"
+        );
+        var embedDq = g.Node("model.embed_tokens.weight_dequantized_node");
+        Expect(
+            embedDq.Op == "DequantizeLinear" && embedDq.Domain == "" && embedDq.Attributes.Count == 0 && embedDq.Inputs.Count == 3 && embedDq.Outputs.Count == 1,
+            "token table uses DequantizeLinear"
+        );
+        var (first, last) = embedDq.Inputs[0] == gather.Outputs[0] ? (gather, embedDq) : (embedDq, gather);
+        Expect(g.Producers.TryGetValue(last.Inputs[0], out var producer) && producer == first, "Gather and DequantizeLinear are connected");
+        var tokenTable = g.Initializers[first.Inputs[0]];
+        var scaleTensor = g.Initializers[embedDq.Inputs[1]];
+        var zeroPoint = g.Initializers[embedDq.Inputs[2]];
+        Expect(scaleTensor.DataType == OnnxTensor.Float && scaleTensor.Dims.SequenceEqual([1L]), "embedding dequantization scale is a scalar float");
+        Expect(zeroPoint.DataType == OnnxTensor.Int8 && zeroPoint.Dims.SequenceEqual([1L]), "embedding dequantization zero point is a scalar int8");
+        var embedScale = scaleTensor.Scalar();
+        Expect(float.IsFinite(embedScale) && embedScale > 0, "embedding dequantization scale is positive and finite");
         Embed = new QMatrix
         {
             File = _weights,
             Offset = External(tokenTable, OnnxTensor.Int8, Vocab, Hidden),
             Rows = Vocab,
             Columns = Hidden,
-            Scale = g.Initializers[embedDq.Inputs[1]].Scalar(),
-            ZeroPoint = (int)g.Initializers[embedDq.Inputs[2]].Scalar(),
+            Scale = embedScale,
+            ZeroPoint = (int)zeroPoint.Scalar(),
             Name = "embed_tokens",
         };
         var embedMul = g.Node("/model/embed_tokens/Mul");
-        Expect(embedMul.Op == "Mul" && embedMul.Inputs[0] == gather.Outputs[0], "Mul scales the gathered rows");
-        EmbedScale = Constant(embedMul, 1);
+        Expect(
+            embedMul.Op == "Mul"
+                && embedMul.Domain == ""
+                && embedMul.Attributes.Count == 0
+                && embedMul.Inputs.Count == 2
+                && embedMul.Outputs.Count == 1
+                && g.Producers.TryGetValue(embedMul.Inputs[0], out producer)
+                && producer == last,
+            "Mul scales the dequantized gathered rows"
+        );
+        var multiplier = g.Initializers[embedMul.Inputs[1]];
+        Expect(multiplier.DataType == OnnxTensor.Float && multiplier.Dims.Length == 0, "embedding multiplier is a scalar float");
+        EmbedScale = multiplier.Scalar();
         Checks.Add($"embed: int8 [{Vocab},{Hidden}] scale {Embed.Scale} zp {Embed.ZeroPoint}, times {EmbedScale}");
 
         // Positions: CumSum(attention_mask) - 1, so 0..S-1 for one unpadded sequence.

@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using MemFind.Chats;
 using MemFind.Documents;
 using MemFind.Memories;
+using MemFind.PromptHook;
 
 namespace MemFind;
 
@@ -9,6 +10,8 @@ namespace MemFind;
 [JsonSerializable(typeof(IndexFile))]
 [JsonSerializable(typeof(MemoryHit))]
 [JsonSerializable(typeof(ChatHit))]
+[JsonSerializable(typeof(ChatRequest))]
+[JsonSerializable(typeof(ChatReply))]
 [JsonSerializable(typeof(Show.Shown))]
 [JsonSerializable(typeof(DocHit))]
 [JsonSerializable(typeof(CollectionInfo))]

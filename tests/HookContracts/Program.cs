@@ -298,6 +298,7 @@ try
     TranscriptContracts();
     TranscriptStreamContracts.Run(root);
     ChatVectorContracts.Run(root);
+    SearchPipeContracts(root).GetAwaiter().GetResult();
     HitStorageContracts(root);
     SchemaContracts.Run(root);
     HistoryContracts(root);
@@ -445,6 +446,7 @@ try
             SearchDatabase.Match("see MN.1.1 and \"x\" OR NEAR(") == "\"see\" OR \"mn 1 1\" OR \"x\" OR \"near\"",
             "inner punctuation makes a phrase, stopwords drop, FTS syntax is inert"
         );
+        Check(SearchDatabase.Match("  foo.bar\u2003Foo.Bar\tABC   DEF", 2) == "\"foo bar\" OR \"abc\"", "Unicode whitespace, deduplication and term limit");
         Check(SearchDatabase.Match("the of and") is null, "only stopwords gives no full-text leg");
 
         var docsRoot = Path.Combine(root, "docs-store");
@@ -478,7 +480,43 @@ try
                 && DocIndex.Hits(docsRoot, ModelSpec.Gemma, "claimDate", 5, null, true, none)!.Count == 1,
             "a changed file replaces its passages and full text"
         );
-        File.Delete(Path.Combine(folder, "sub", "a.md"));
+        var file = Path.Combine(folder, "sub", "a.md");
+        var spec = ModelSpec.Gemma;
+        var vector = new float[spec.Dim];
+        vector[0] = 1;
+        var packed = SqliteVectors.Quantize(vector);
+        using (var db = SearchDatabase.Open(docsRoot, true))
+        {
+            SearchDatabase.UseModel(db, spec);
+            Db.Exec(db, "INSERT INTO doc_vec(passage_id, v) SELECT id, $v FROM doc_passages", ("$v", packed));
+        }
+
+        File.WriteAllText(file, "---\ntitle: A\npublisher: New\n---\n# A\n\nNow it says claimDate.\n");
+        DocIndex.Build(docsRoot, "spec", spec, false, false, false);
+        using (var db = SearchDatabase.Open(docsRoot, false))
+        {
+            Check(Db.Scalar(db, "SELECT v FROM doc_vec") is byte[] kept && kept.SequenceEqual(packed), "publisher-only edit keeps the vector");
+        }
+
+        File.WriteAllText(file, "---\ntitle: Revised\npublisher: New\n---\n# A\n\nNow it says claimDate.\n");
+        DocIndex.Build(docsRoot, "spec", spec, false, false, false);
+        using (var db = SearchDatabase.Open(docsRoot, false))
+        {
+            Check(Db.Scalar(db, "SELECT count(*) FROM doc_vec") is 0L, "title-only edit invalidates the vector");
+        }
+        Check(DocIndex.Hits(docsRoot, spec, "Revised", 5, "spec", true, none)!.Count == 1, "new title reaches full text");
+
+        using (var db = SearchDatabase.Open(docsRoot, true))
+        {
+            Db.Exec(db, "INSERT INTO doc_vec(passage_id, v) SELECT id, $v FROM doc_passages", ("$v", packed));
+        }
+        DocIndex.Build(docsRoot, "spec", spec, false, true, false);
+        using (var db = SearchDatabase.Open(docsRoot, false))
+        {
+            Check(Db.Scalar(db, "SELECT count(*) FROM doc_vec") is 1L, "a full-text-only rebuild preserves unchanged vectors");
+        }
+
+        File.Delete(file);
         DocIndex.Build(docsRoot, "spec", ModelSpec.Gemma, false, false, false);
         Check(DocIndex.Collections(docsRoot, "spec").Single().Passages == 0, "a deleted file leaves the index");
         Check(DocIndex.Remove(docsRoot, "spec") == 0 && DocIndex.Collections(docsRoot, null).Count == 0, "collection remove");
@@ -576,6 +614,41 @@ static string LockProbe(string path)
     process.WaitForExit();
     Check(process.ExitCode == 0, "lock probe failed: " + error);
     return output.Trim();
+}
+
+static async Task SearchPipeContracts(string root)
+{
+    Check(
+        SearchPipe.StoreKey(root) == SearchPipe.StoreKey(Path.Combine(root, ".")) && SearchPipe.StoreKey(root) != SearchPipe.StoreKey(Path.Combine(root, "other")),
+        "search pipe per store"
+    );
+    static async Task<ChatRequest> Parse(string line)
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(line));
+        return await SearchPipe.ReadRequest(input, new byte[128], CancellationToken.None);
+    }
+    var request = await Parse("{\"query\":\"поиск\\n🔍\"}\r\n");
+    Check(request.Query == "поиск\n🔍" && request.K == 5, "UTF-8 JSONL query and default limit");
+    foreach (
+        var invalid in new[]
+        {
+            "{}\n",
+            "not JSON\n",
+            "{\"query\":\"x\"}",
+            "{\"query\":\" \"}\n",
+            "{\"query\":\"x\",\"k\":0}\n",
+            "{\"query\":\"x\",\"k\":101}\n",
+            new string(' ', 128) + "{\"query\":\"x\"}\n",
+        }
+    )
+    {
+        try
+        {
+            await Parse(invalid);
+            Check(false, "invalid search request accepted");
+        }
+        catch (JsonException) { }
+    }
 }
 
 static void MetadataContracts(string root)

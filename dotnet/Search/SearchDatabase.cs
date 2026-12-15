@@ -96,7 +96,8 @@ internal static class SearchDatabase
 
     public static bool Exists(string root)
     {
-        return File.Exists(PathFor(root)) && new FileInfo(PathFor(root)).Length > 0;
+        var path = PathFor(root);
+        return File.Exists(path) && new FileInfo(path).Length > 0;
     }
 
     /// <summary>Opens the store's database, creating the file and schema when <paramref name="write" /> is set.</summary>
@@ -343,11 +344,14 @@ internal static class SearchDatabase
     {
         var terms = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var word in query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        var parts = new List<string>();
+        var part = new StringBuilder();
+        var text = query.AsSpan();
+        foreach (var range in text.SplitAny(ReadOnlySpan<char>.Empty))
         {
-            var parts = new List<string>();
-            var part = new StringBuilder();
-            foreach (var ch in word)
+            parts.Clear();
+            part.Clear();
+            foreach (var ch in text[range])
             {
                 if (char.IsLetterOrDigit(ch))
                 {

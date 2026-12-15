@@ -256,7 +256,7 @@ internal static class ClaudeMessages
             }
 
             var end = text.IndexOf("</system-reminder>", start, StringComparison.Ordinal);
-            text = end < 0 ? text[..start] : text[..start] + text[(end + "</system-reminder>".Length)..];
+            text = end < 0 ? text[..start] : string.Concat(text.AsSpan(0, start), text.AsSpan(end + "</system-reminder>".Length));
         }
 
         return text.Trim();

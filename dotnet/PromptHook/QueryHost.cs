@@ -34,16 +34,17 @@ internal static class QueryHost
         return Started.GetValueOrDefault(spec);
     }
 
-    // Hosts are scoped to the app build, model files, ONNX Runtime, thread count and device.
-    private static string PipeName(ModelSpec spec, bool gpu)
+    // Hosts are scoped to the store, app build, model files, ONNX Runtime, thread count and device.
+    private static string PipeName(string store, ModelSpec spec, bool gpu)
     {
-        return $"memfind-{spec.Key}-{Environment.UserName}-{Tag(spec, gpu)}";
+        var key = SearchPipe.StoreKey(store);
+        return OperatingSystem.IsWindows() ? $"memfind-{spec.Key}-{Environment.UserName}-{key}-{Tag(spec, gpu)}" : $"memfind-{key}-{Tag(spec, gpu)}";
     }
 
     private static string Tag(ModelSpec spec, bool gpu)
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", spec.Name);
-        var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Embedder.QueryThreads);
+        var key = new StringBuilder(Embedder.BuildInfo()).Append('|').Append(Environment.UserName).Append('|').Append(Embedder.QueryThreads);
         if (gpu)
         {
             key.Append("|cuda");
@@ -59,11 +60,11 @@ internal static class QueryHost
     }
 
     /// <summary>Try a running host, or wait for a started host until the hook's deadline.</summary>
-    internal static float[]? Served(ModelSpec spec, string query, bool gpu, long? deadline = null)
+    internal static float[]? Served(string store, ModelSpec spec, string query, bool gpu, long? deadline = null)
     {
         try
         {
-            var name = PipeName(spec, gpu);
+            var name = PipeName(store, spec, gpu);
             var text = StrictUtf8.GetBytes(query);
             using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
             try
@@ -72,7 +73,7 @@ internal static class QueryHost
             }
             catch (TimeoutException) when (deadline is null)
             {
-                StartHost(spec, gpu);
+                StartHost(store, spec, gpu);
                 return null;
             }
 
@@ -105,7 +106,6 @@ internal static class QueryHost
                 writer.Write(ContextKind);
                 writer.Write(0);
                 writer.Write(request.Input);
-                writer.Write(request.Store);
                 writer.Write(request.K);
                 writer.Write(request.Candidates);
                 writer.Write(request.Lexical);
@@ -117,14 +117,14 @@ internal static class QueryHost
 
             var message = payload.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(4), message.Length - 8);
-            using var pipe = new NamedPipeClientStream(".", PipeName(spec, gpu), PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+            using var pipe = new NamedPipeClientStream(".", PipeName(request.Store, spec, gpu), PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
             try
             {
                 pipe.Connect(ConnectMs);
             }
             catch (TimeoutException)
             {
-                StartHost(spec, gpu);
+                StartHost(request.Store, spec, gpu);
                 return null;
             }
 
@@ -149,11 +149,10 @@ internal static class QueryHost
     }
 
     /// <summary>Answers a <see cref="Context" /> request with the hook's stdout, or null to make the hook compute it.</summary>
-    private static byte[]? Answer(byte[] request, ModelSpec spec, IQueryEmbedder embedder)
+    private static byte[]? Answer(string store, byte[] request, ModelSpec spec, IQueryEmbedder embedder)
     {
         using var reader = new BinaryReader(new MemoryStream(request), StrictUtf8);
         var input = reader.ReadString();
-        var store = reader.ReadString();
         var k = reader.ReadInt32();
         var candidates = reader.ReadInt32();
         var lexical = reader.ReadBoolean();
@@ -218,7 +217,7 @@ internal static class QueryHost
             : processPath;
     }
 
-    private static void StartHost(ModelSpec spec, bool gpu)
+    private static void StartHost(string store, ModelSpec spec, bool gpu)
     {
         var spawn = Stopwatch.StartNew();
         var executable = Environment.ProcessPath!;
@@ -240,6 +239,8 @@ internal static class QueryHost
         }
 
         start.ArgumentList.Add("serve");
+        start.ArgumentList.Add("--store");
+        start.ArgumentList.Add(store);
         start.ArgumentList.Add("--model");
         start.ArgumentList.Add(spec.Key);
         start.ArgumentList.Add("--threads");
@@ -260,9 +261,9 @@ internal static class QueryHost
     ///     Holds one model's query session (gemma unless --model names another; requests CUDA with --gpu) and answers
     ///     <see cref="Served" /> and <see cref="Context" /> until idle for <paramref name="idleMinutes" />.
     /// </summary>
-    internal static int Serve(int idleMinutes, ModelSpec spec, bool gpu)
+    internal static int Serve(string store, int idleMinutes, ModelSpec spec, bool gpu)
     {
-        var name = PipeName(spec, gpu);
+        var name = PipeName(store, spec, gpu);
         // One host per tag; a second one, e.g. from concurrent hooks, leaves quietly.
         using var single = new Mutex(false, @"Local\" + name);
         try
@@ -277,6 +278,8 @@ internal static class QueryHost
         var embedder = LoadQueryEmbedder(spec, gpu);
         ChatPrefixMatrix.Resident = true;
         var last = Environment.TickCount64;
+        void Touch() => Interlocked.Exchange(ref last, Environment.TickCount64);
+        SearchPipe.Start(name, store, spec, gpu, embedder, Touch);
         for (var i = 0; i < PipeInstances; i++)
         {
             new Thread(() =>
@@ -289,15 +292,22 @@ internal static class QueryHost
                         using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, PipeInstances, PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
                         pipe.WaitForConnection();
                         pipe.ReadExactly(length);
-                        if (BinaryPrimitives.ReadInt32LittleEndian(length) == ContextKind)
+                        var size = BinaryPrimitives.ReadInt32LittleEndian(length);
+                        if (size == ContextKind)
                         {
                             pipe.ReadExactly(length);
-                            var request = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
+                            var bytes = BinaryPrimitives.ReadInt32LittleEndian(length);
+                            if (bytes is <= 0 or > 16 * 1024 * 1024)
+                            {
+                                continue;
+                            }
+
+                            var request = new byte[bytes];
                             pipe.ReadExactly(request);
                             byte[]? output;
                             try
                             {
-                                output = Answer(request, spec, embedder);
+                                output = Answer(store, request, spec, embedder);
                             }
                             catch (Exception)
                             {
@@ -308,11 +318,16 @@ internal static class QueryHost
                             BinaryPrimitives.WriteInt32LittleEndian(message, output?.Length ?? -1);
                             output?.CopyTo(message, 4);
                             pipe.Write(message);
-                            Interlocked.Exchange(ref last, Environment.TickCount64);
+                            Touch();
                             continue;
                         }
 
-                        var text = new byte[BinaryPrimitives.ReadInt32LittleEndian(length)];
+                        if (size is <= 0 or > 16 * 1024)
+                        {
+                            continue;
+                        }
+
+                        var text = new byte[size];
                         pipe.ReadExactly(text);
                         float[] vector;
                         // EmbedQuery caches its last query and vector on the instance.
@@ -322,7 +337,7 @@ internal static class QueryHost
                         }
 
                         pipe.Write(MemoryMarshal.AsBytes(vector.AsSpan()));
-                        Interlocked.Exchange(ref last, Environment.TickCount64);
+                        Touch();
                     }
                     catch (Exception)
                     {

@@ -106,7 +106,7 @@ internal static class ContextHook
                 foreach (var spec in specs)
                 {
                     // A host this hook just started is not listening yet.
-                    if (host && QueryHost.StartStatus(spec) is null && QueryHost.Served(spec, query, hostGpu) is { } vector)
+                    if (host && QueryHost.StartStatus(spec) is null && QueryHost.Served(store, spec, query, hostGpu) is { } vector)
                     {
                         Embedder.QueryVectors[spec] = vector;
                     }
@@ -136,7 +136,7 @@ internal static class ContextHook
                             continue;
                         }
 
-                        if (!host || QueryHost.Served(spec, query, hostGpu, deadline) is not { } vector)
+                        if (!host || QueryHost.Served(store, spec, query, hostGpu, deadline) is not { } vector)
                         {
                             return false;
                         }
@@ -241,11 +241,6 @@ internal static class ContextHook
         {
             Embedder.DisposeAll(embedders);
         }
-    }
-
-    public static int Serve(int idleMinutes, ModelSpec spec, bool gpu)
-    {
-        return QueryHost.Serve(idleMinutes, spec, gpu);
     }
 
     internal static bool Prepared(string cache, string store, ModelSpec[] specs)

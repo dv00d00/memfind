@@ -9,10 +9,10 @@ Embeddings run locally, and first use downloads the model weights.
 The .NET CLI lives in `dotnet/`.
 Open `memfind.slnx` in Rider to work on the .NET CLI and its contract tests.
 
-Requires the .NET 10 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
+Requires the .NET 11 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
 Windows and Linux retain the GPU package (CPU inference also works with it).
 Intel macOS selects ONNX Runtime 1.23.2 because the newer packages no longer contain
-`osx-x64` native binaries; Apple Silicon keeps 1.30.0.
+`osx-x64` native binaries; Apple Silicon uses 1.32.0.
 
 ```sh
 dotnet build -c Release
@@ -20,13 +20,13 @@ dotnet run --project dotnet -c Release --no-build -- index
 dotnet run --project dotnet -c Release --no-build -- "what did we decide about deployment"
 dotnet run --project dotnet -c Release --no-build -- stats --json
 dotnet run --project tests/HookContracts -c Release --no-build
-dotnet run --project tests/HookContracts -c Release --no-build -- --cli dotnet/bin/Release/net10.0/memfind.dll
+dotnet run --project tests/HookContracts -c Release --no-build -- --cli dotnet/bin/Release/net11.0/memfind.dll
 # To test a native release, pass its executable path to --cli.
 ```
 
 The CLI contracts use isolated Claude, Codex and memory fixtures. They cover search, show,
-incremental updates, agent and source filtering, memory edits and two-model fusion. The CLI
-suite runs offline and requires Gemma and Gemma 2 in the local model cache.
+incremental updates, agent and source filtering, memory edits, title changes, full-text fusion and the resident host.
+The CLI suite runs offline and requires Gemma in the local model cache.
 
 Publish the native executable with `dotnet publish dotnet/memfind.csproj -c Release`.
 
@@ -79,7 +79,7 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
 | `memfind <query words...> --collection <name>` | Search one collection |
 | `memfind context-hook` | Claude Code / Codex UserPromptSubmit hook, JSON on stdin/stdout |
-| `memfind serve` | Keep gemma's query session loaded; `context-hook` asks it over a per-user named pipe, starts one when none is listening, and uses the hook budget to wait for it on Unix or embed locally on Windows |
+| `memfind serve` | Keep a model loaded for one store. `context-hook` starts a host on demand. Windows clients can also search chats over a separate named pipe. |
 | `memfind --help` | Usage |
 
 A store holds one embedding model, `gemma`, the default for `--model`. A comma list is rejected (exit 2).
@@ -100,7 +100,7 @@ Indexing with a model other than the store's drops every vector, so memories, ch
 | `--memories` / `--memory-only` | queries | Search memories only; with `--chats` it is an error (exit 2) |
 | `--all` | queries | Search everything — the default, accepted for old callers |
 | `--chats-only` / `--memory-only` | `index` | Skip the other half |
-| `--rebuild` | `index` | Ignore the incremental state, re-read every transcript and document (document vectors of unchanged passage text are kept) |
+| `--rebuild` | `index` | Re-read the selected transcripts and documents. With `--docs` or `--collection`, also recompute the selected document vectors. |
 | `--docs` | `index`, queries | Index / search document collections only |
 | `--collection <name>` | `index`, queries | Index / search that collection only |
 | `--no-fts` | queries | Leave the full-text (BM25) leg out of the fusion: vectors only, as before |
@@ -113,6 +113,27 @@ Indexing with a model other than the store's drops every vector, so memories, ch
 | `--offline` | all | Fail instead of downloading missing model files |
 | `--budget-ms N` | `context-hook` | Give up silently N ms after process start (default 7000) |
 | `--idle-minutes N` | `serve` | Exit after N minutes without a query (default 30) |
+
+## Resident chat search on Windows
+
+Start `memfind serve --offline` or let `context-hook` start it. In PowerShell 7.2 or later, run
+
+```powershell
+& .\tools\Search-MemFind.ps1 -Query 'How did we tune the ONNX graph?' -K 5 -Verbose
+```
+
+The script asks the CPU host for the selected store and returns the same fields as
+`memfind --chats --offline --json -- <query>`. The `--` separator treats command names
+and flags in the query as literal text. Use `-Store` to match `serve --store`.
+If a single matching host cannot answer, the script runs `memfind.exe` from PATH once.
+Use `-Exe` to choose the fallback binary or `-RequireHost` to disable fallback.
+
+The chat pipe accepts one UTF-8 JSON line per connection, for example
+`{"query":"ONNX","k":5}` followed by LF. The request limit is 16 KiB including LF.
+`k` defaults to 5 and must be between 1 and 100. The reply contains `hits` or an `error` code.
+Search includes BM25 with the host's fusion weight. The host selects the store at startup.
+Separate active stores use separate processes. Both chat searches and hook requests reset
+the idle timer.
 
 ## Full text and fusion
 
@@ -173,7 +194,9 @@ In `--json`, a doc hit has these fields:
 (`--json`: `path`, `lineFrom`, `lineTo`, `heading`, `anchor`, `text`).
 
 Re-indexing works per file: size and time first, then SHA-256. A changed file is replaced in one
-transaction, and passages whose text did not change keep their vectors. Vectors are embedded afterwards in
+transaction. Reuse requires the same title, heading and passage text. To repair vectors from
+an older build after a title change, run `memfind index --collection <name> --rebuild`.
+Vectors are embedded afterwards in
 slices of 1,024 passages, each committed, so an interrupted index resumes where it stopped. A plain
 `memfind index` (for example from SessionStart) refreshes the passages and full text of every registered
 collection but embeds nothing. It names the passages that still lack vectors; `index --docs` or
@@ -271,11 +294,34 @@ external to the graph, so both `.onnx` files must keep their published names and
 The model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
 with 512/256 token caps.
 
+### CPU query host and optional Gather-first graph
+
+On CPUs with AVX2 and FMA the host tries GemmaCpu first. Set `MEMFIND_QUERY_ENGINE=ort`
+to use ONNX Runtime. Indexing still uses ONNX Runtime. The host keeps a copy of the
+256-dimensional chat prefixes in memory. A change to the SQLite chat version makes the
+host use SQL while it refreshes that copy in the background.
+
+GemmaCpu accepts both the original model and the optional Gather-first layout.
+In the [supported export](https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/tree/5090578d9565bb06545b4552f76e6bc2c93e4a66)
+one scale and zero point apply to the entire token table. Gathering int8 rows first lets
+ONNX Runtime dequantize just those rows. The default download stays unchanged.
+
+To try this with Python 3.11+ between indexing jobs, stop the host and run
+
+```powershell
+python -m pip install onnx
+$model = "$env:LOCALAPPDATA\memfind\embeddinggemma-300m-int8\model_quantized.onnx"
+python tools/gemma_gather_first.py $model
+# To undo the change
+python tools/gemma_gather_first.py $model --restore
+```
+
+The tool checks the graph and external weight hashes, saves a backup next to the graph
+and verifies the new graph before replacement. New sessions load the selected graph.
+
 ### `--gpu`
 
-`index --gpu` tries CUDA auto-detection on Windows and reports CPU fallback elsewhere. The package is `Microsoft.ML.OnnxRuntime.Gpu`,
-which costs 178 MB of `onnxruntime_providers_cuda.dll` in the publish output (245 MB total, against
-23 MB for the CPU-only build).
+`index --gpu` tries CUDA auto-detection on Windows and reports CPU fallback elsewhere. Windows builds include the CUDA provider from `Microsoft.ML.OnnxRuntime.Gpu`.
 
 cuDNN 9 ships separately from that package and a missing one surfaces as `NOT_IMPLEMENTED` on the
 first `Run`, too late to fall back — so both directories are located up front and put on `PATH`,
@@ -284,7 +330,7 @@ and the provider is only appended when they are found. Searched, in order: `%MEM
 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA` for `cudart64_13.dll`. Not found prints
 `cuda unavailable (...), using cpu`. cuDNN comes from
 <https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/> — take the
-`_cuda13` archive, since ORT 1.30's provider imports `cublas64_13.dll`, and only its `bin\*.dll`
+`_cuda13` archive, since ORT 1.32's provider imports `cublas64_13.dll`, and only its `bin\*.dll`
 are needed.
 
 When `--gpu` cannot load CUDA, `index` prints a `WARNING:` line that names every missing library

@@ -10,7 +10,8 @@ namespace GemmaCpuCheck;
 /// </summary>
 internal static class Inputs
 {
-    public static readonly string ModelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", "embeddinggemma-300m-int8");
+    public static readonly string ModelDir = Environment.GetEnvironmentVariable("GEMMA_MODEL_DIR")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "memfind", "embeddinggemma-300m-int8");
 
     public static string OnnxPath => Path.Combine(ModelDir, "model_quantized.onnx");
 

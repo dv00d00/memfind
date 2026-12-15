@@ -7,6 +7,8 @@ internal static class Store
 {
     private static readonly Regex LinkRe = new(@"\[([^\]]*)\]\((?<prefix>\.\./)?(?<file>[A-Za-z0-9_.\-]+\.md)\)", RegexOptions.Compiled);
 
+    private static readonly string[] LineSeparators = ["\r\n", "\r", "\n"];
+
     private static readonly Regex TypeRe = new(@"^\s+type:\s*(?<v>.+?)\s*$", RegexOptions.Compiled);
     public static string DefaultRoot => Paths.Store;
 
@@ -85,8 +87,9 @@ internal static class Store
         {
             var timestamp = new DateTimeOffset(File.GetLastWriteTimeUtc(file));
             var lines = ReadLines(file);
+            var full = Path.GetFullPath(file);
             var title = Path.GetFileNameWithoutExtension(file);
-            for (var start = 0; start < lines.Count; )
+            for (var start = 0; start < lines.Length; )
             {
                 if (string.IsNullOrWhiteSpace(lines[start]))
                 {
@@ -101,20 +104,20 @@ internal static class Store
 
                 var end = start + 1;
                 var length = lines[start].Length;
-                while (end < lines.Count && length + lines[end].Length < 1200 && !lines[end].StartsWith('#'))
+                while (end < lines.Length && length + lines[end].Length < 1200 && !lines[end].StartsWith('#'))
                 {
                     length += lines[end].Length + 1;
                     end++;
                 }
 
-                var text = string.Join('\n', lines.GetRange(start, end - start)).Trim();
+                var text = string.Join('\n', lines, start, end - start).Trim();
                 // A long single line can still exceed the model window.
                 var offset = 0;
                 foreach (var chunk in TextChunks.Split(text, 1))
                 {
                     var position = text.IndexOf(chunk, offset, StringComparison.Ordinal);
                     var line = start + 1 + text.AsSpan(0, position).Count('\n');
-                    yield return new MemoryDoc(Path.GetFullPath(file), "codex", title, chunk, "", "codex", line, timestamp);
+                    yield return new MemoryDoc(full, "codex", title, chunk, "", "codex", line, timestamp);
                     offset = position + chunk.Length;
                 }
 
@@ -148,7 +151,7 @@ internal static class Store
 
     private static void Scan(string indexPath, string theme, string expectedPrefix, Dictionary<string, Placement> map)
     {
-        foreach (var line in ReadLines(indexPath))
+        foreach (var line in File.ReadLines(indexPath))
         foreach (Match m in LinkRe.Matches(line))
         {
             var prefix = m.Groups["prefix"].Success ? "../" : "";
@@ -164,26 +167,14 @@ internal static class Store
             }
 
             var title = m.Groups[1].Value.Trim();
-            var hook = line[(m.Index + m.Length)..].Trim();
-            hook = StripLeadingDash(hook);
-
-            map[file] = new Placement(theme, title, hook);
-        }
-    }
-
-    private static string StripLeadingDash(string s)
-    {
-        s = s.TrimStart();
-        foreach (var dash in new[] { "\u2014", "\u2013", "-" })
-        {
-            if (s.StartsWith(dash, StringComparison.Ordinal))
+            var hook = line.AsSpan(m.Index + m.Length).Trim();
+            if (hook.Length > 0 && hook[0] is '\u2014' or '\u2013' or '-')
             {
-                s = s[dash.Length..].TrimStart();
-                break;
+                hook = hook[1..].TrimStart();
             }
-        }
 
-        return s.Trim();
+            map[file] = new Placement(theme, title, hook.ToString());
+        }
     }
 
     private static (string Name, string Description, string Type) ReadFrontMatter(string path)
@@ -192,15 +183,14 @@ internal static class Store
         var description = "";
         var type = "";
 
-        var lines = ReadLines(path);
-        if (lines.Count == 0 || lines[0].Trim() != "---")
+        using var reader = File.OpenText(path);
+        if (reader.ReadLine()?.Trim() != "---")
         {
             return (name, description, type);
         }
 
-        for (var i = 1; i < lines.Count; i++)
+        while (reader.ReadLine() is { } line)
         {
-            var line = lines[i];
             if (line.Trim() == "---")
             {
                 break;
@@ -238,10 +228,9 @@ internal static class Store
         return s.Trim();
     }
 
-    private static List<string> ReadLines(string path)
+    private static string[] ReadLines(string path)
     {
-        var text = File.ReadAllText(path);
-        return text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').ToList();
+        return File.ReadAllText(path).Split(LineSeparators, StringSplitOptions.None);
     }
 
     private sealed record Placement(string Theme, string Title, string Hook);

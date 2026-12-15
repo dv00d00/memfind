@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using MemFind;
+using MemFind.PromptHook;
 using Microsoft.Data.Sqlite;
 
 namespace HookContracts;
@@ -73,6 +76,11 @@ internal static class CliContracts
             hits.Any(hit => hit.GetProperty("source").GetString() == "memory" && hit.GetProperty("theme").GetString() == "codex" && hit.GetProperty("line").GetInt64() > 0),
             "Codex memory anchor"
         );
+        foreach (var literal in new[] { "index", "backfill-hits", "stats", "--help" })
+        {
+            var rows = ReadRows(Invoke(0, true, "--chats", "--json", "-k", "1", "--", literal).Output);
+            Check(rows.Length == 1 && rows[0].TryGetProperty("session", out _), $"literal chat query: {literal}");
+        }
         var recency = Rows("sourdough bread", "-k", "30", "--recency-boost", "10", "--recency-half-life", "1");
         Check(hits.Select(hit => hit.GetRawText()).SequenceEqual(recency.Select(hit => hit.GetRawText())), "prompt recency settings do not affect ordinary CLI search");
         foreach (var source in new[] { "codex", "codex-agent" })
@@ -195,6 +203,20 @@ internal static class CliContracts
         );
         Console.WriteLine("PASS: CLI paths, fallback, source switching, memory edits, transcript updates, anchors and full-text fusion");
 
+        var documents = Folder("documents");
+        File.WriteAllText(Path.Combine(documents, "baking.md"), "# Sourdough\n\nBread starters need flour.\n");
+        File.WriteAllText(Path.Combine(documents, "hosting.md"), "# Hosting\n\nContainers need health probes.\n");
+        Call(0, "collection", "add", "sample", documents);
+        Call(0, "index", "--docs");
+        using (var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "memfind.db")};Pooling=False"))
+        {
+            db.Open();
+            Check(Db.Scalar(db, "SELECT count(DISTINCT v) FROM doc_vec") is 2L, "separate passages have distinct vectors");
+            Db.Exec(db, "UPDATE doc_vec SET v = zeroblob(length(v))");
+            Call(0, "index", "--docs", "--rebuild");
+            Check(Db.Scalar(db, "SELECT count(DISTINCT v) FROM doc_vec") is 2L, "explicit document rebuild replaces stale vectors");
+        }
+
         // The prompt hook asks the serve host for its whole output; without a host it computes the same bytes itself.
         var hookLog = Path.Combine(root, "hook.log");
         var since = DateTime.Now;
@@ -219,6 +241,20 @@ internal static class CliContracts
                 Hook("too short", true) == "" && Hook("Unrelated words about nothing in particular", true) == Hook("Unrelated words about nothing in particular", false),
                 "host and local agree on skipped prompts"
             );
+
+            if (OperatingSystem.IsWindows())
+            {
+                var pattern = $"search-v1-cpu-memfind-gemma-{Environment.UserName}-{SearchPipe.StoreKey(store)}-*";
+                var pipe = Path.GetFileName(Directory.GetFiles(@"\\.\pipe\", pattern).Single());
+                var expected = Rows("Kubernetes", "--chats", "-k", "2");
+                var reply = Request(pipe, """{"query":"Kubernetes","k":2}""");
+                var actual = reply.GetProperty("hits").EnumerateArray().ToArray();
+                Check(actual.Length > 0 && actual.Select(Anchor).SequenceEqual(expected.Select(Anchor)), "resident chat search matches CLI anchors");
+                Check(Request(pipe, "{}").GetProperty("error").GetString() == "invalid_request", "bad JSONL request leaves the host running");
+                Check(Request(pipe, """{"query":"Kubernetes","k":1}""").GetProperty("hits").GetArrayLength() == 1, "resident chat limit");
+
+                static string Anchor(JsonElement row) => $"{row.GetProperty("file")}:{row.GetProperty("line")}:{row.GetProperty("chunk")}";
+            }
 
             // An index run rebuilding a schema 2 store (no schema 5 tables) under the host's pooled readers.
             using (var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "memfind.db")};Pooling=False"))
@@ -432,6 +468,16 @@ internal static class CliContracts
             Check(process.ExitCode == expected, $"{string.Join(' ', args)} exited {process.ExitCode}: {stderr}");
             return (stdout, stderr);
         }
+    }
+
+    private static JsonElement Request(string name, string json)
+    {
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        pipe.Connect(3000);
+        pipe.Write(Encoding.UTF8.GetBytes(json + "\n"));
+        using var reader = new StreamReader(pipe);
+        var line = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        return JsonSerializer.Deserialize<JsonElement>(line!);
     }
 
     /// <summary>Stops the serve hosts the hooks under test started: this build's processes, started since the run began.</summary>
