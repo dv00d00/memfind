@@ -18,7 +18,7 @@ internal static class ContextHook
     internal const int MaxContext = 3000;
 
     // Candidates per source; the gate, exclusions and dedup then keep k of them.
-    private const int Candidates = 64;
+    internal const int Candidates = 64;
 
     internal const string Header =
         "memfind: memories, past chats and subagent chats matching this prompt - Read the "

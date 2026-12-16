@@ -59,6 +59,65 @@ internal static class QueryHost
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..12];
     }
 
+    private static void WriteOptions(BinaryWriter writer, int k, int candidates, bool lexical, RecencyOptions recency)
+    {
+        writer.Write(k);
+        writer.Write(candidates);
+        writer.Write(lexical);
+        writer.Write(RankFusion.LexicalWeight);
+        writer.Write(recency.Boost);
+        writer.Write(recency.HalfLifeDays);
+    }
+
+    // Resolve the exact host tag once at installation. Only the JSON and remaining budget vary per prompt.
+    internal static int ConfigureHook(string store, ModelSpec spec, bool gpu, int k, bool lexical, RecencyOptions recency, int budgetMs)
+    {
+        if (store.Contains('"') || !File.Exists(Path.Combine(AppContext.BaseDirectory, "memfind.exe")))
+        {
+            Console.Error.WriteLine("configure-hook needs a valid store path and a published memfind.exe");
+            return 2;
+        }
+
+        var command =
+            FormattableString.Invariant(
+                $"memfind.exe context-hook --store \"{Path.Combine(store, ".")}\" --model {spec.Key} --threads {Embedder.QueryThreads} -k {k} --budget-ms {budgetMs} --recency-boost {recency.Boost:R} --recency-half-life {recency.HalfLifeDays:R} --fts-weight {RankFusion.LexicalWeight:R}"
+            )
+            + (gpu ? " --gpu" : "")
+            + (lexical ? " --fts" : "");
+        var pipe = @"\\.\pipe\" + PipeName(store, spec, gpu);
+        using var data = new MemoryStream();
+        using (var writer = new BinaryWriter(data, Encoding.Unicode, true))
+        {
+            writer.Write("MFH1"u8);
+            writer.Write(budgetMs);
+            WriteOptions(writer, k, ContextHook.Candidates, lexical, recency);
+            // A custom fusion weight needs the CLI's local fallback (see Answer).
+            writer.Write(RankFusion.LexicalWeight != RankFusion.DefaultLexicalWeight);
+            writer.Write(Encoding.Unicode.GetBytes($"{pipe}\0{command}\0"));
+        }
+
+        if (data.Length > 65536 || command.Length >= 32767)
+        {
+            Console.Error.WriteLine("hook configuration too long");
+            return 2;
+        }
+
+        var path = Path.Combine(AppContext.BaseDirectory, "memfind-hook.bin");
+        var temp = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, data.ToArray());
+            File.Move(temp, path, true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+
+        Console.WriteLine(path);
+        return 0;
+    }
+
     /// <summary>Try a running host, or wait for a started host until the hook's deadline.</summary>
     internal static float[]? Served(string store, ModelSpec spec, string query, bool gpu, long? deadline = null)
     {
@@ -106,12 +165,7 @@ internal static class QueryHost
                 writer.Write(ContextKind);
                 writer.Write(0);
                 writer.Write(request.Input);
-                writer.Write(request.K);
-                writer.Write(request.Candidates);
-                writer.Write(request.Lexical);
-                writer.Write(RankFusion.LexicalWeight);
-                writer.Write(request.Recency.Boost);
-                writer.Write(request.Recency.HalfLifeDays);
+                WriteOptions(writer, request.K, request.Candidates, request.Lexical, request.Recency);
                 writer.Write(RemainingMs(deadline));
             }
 

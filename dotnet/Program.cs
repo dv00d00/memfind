@@ -317,10 +317,21 @@ if (command == "backfill-hits")
     return HistoryBackfill.Run(store, database, sources, includeAgents, fullBackfill);
 }
 
-if (words.Count == 1 && command == "context-hook")
-// The hook's own default is three hits per source, not the CLI's five.
+if (words.Count == 1 && command is "context-hook" or "configure-hook")
 {
-    return ContextHook.Run(store, [spec], recency, args.Contains("-k") ? k : 3, budgetMs, stdout, hookFts, gpu);
+    var hookK = args.Contains("-k") ? k : 3;
+    if (command == "configure-hook")
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("configure-hook requires Windows");
+            return 2;
+        }
+
+        return QueryHost.ConfigureHook(Path.GetFullPath(store), spec, gpu, hookK, hookFts, recency, budgetMs);
+    }
+
+    return ContextHook.Run(store, [spec], recency, hookK, budgetMs, stdout, hookFts, gpu);
 }
 
 if (words.Count == 1 && command == "serve")
@@ -498,6 +509,7 @@ static void Usage()
                                                (index does this too); --full re-reads whole transcripts
           memfind context-hook [options]       Claude Code / Codex prompt hook (stdin/stdout JSON);
                                                --model defaults to gemma, -k to 3 per source
+          memfind configure-hook [options]     configure the Windows memfind-hook.exe next to this CLI
           memfind serve [--idle-minutes N]     keep the model warm for chat search and context-hook;
                                                context-hook starts it when absent; exits after
                                                N idle minutes (default 30)
