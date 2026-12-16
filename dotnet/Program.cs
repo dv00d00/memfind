@@ -425,7 +425,7 @@ if (command == "show")
         return DocIndex.Show(store, anchor[..colon], showLine, context, json, stdout);
     }
 
-    return Show.Run(anchor[..colon], showLine, context, json, includeAgents || ChatIndex.LoadState(store, spec).IncludeAgents, stdout);
+    return Show.Run(anchor[..colon], showLine, context, json, includeAgents || ChatIndex.IncludesAgents(store, spec), stdout);
 }
 
 chatsOnly |= chats;

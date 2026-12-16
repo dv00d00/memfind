@@ -8,8 +8,10 @@ internal static class RankFusion
     /// <summary>Rank-fusion constant; the models' cosines are on different scales, so only ranks fuse.</summary>
     public const float RrfK = 60f;
 
+    internal const float DefaultLexicalWeight = 0.25f;
+
     /// <summary>RRF weight of the BM25 (full-text) leg; vector legs weigh 1.</summary>
-    public static float LexicalWeight { get; set; } = 0.25f;
+    public static float LexicalWeight { get; set; } = DefaultLexicalWeight;
 
     internal static string Describe(List<Leg> legs)
     {

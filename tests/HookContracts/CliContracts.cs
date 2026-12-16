@@ -129,6 +129,15 @@ internal static class CliContracts
         Check(Rows("bread", "--memories", "-k", "30").All(hit => hit.GetProperty("theme").GetString() != "codex"), "Claude-only index omits Codex memory");
         var unchanged = Invoke(0, true, "index", "--sources", "claude").Error;
         Check(unchanged.Contains("read 0 file(s)") && !unchanged.Contains("rebuilding"), "unchanged source filter preserves state");
+        using (var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "memfind.db")};Pooling=False"))
+        {
+            db.Open();
+            Db.Exec(db, "DELETE FROM settings WHERE key = 'sources'");
+        }
+
+        Call(0, "index", "--chats-only", "--sources", "claude");
+        CheckCount("transcripts", 2);
+        CheckCount("chatItems", 2);
         Call(0, "index", "--sources", "claude,codex");
         CheckCount("chatItems", 5);
         CheckCount("memories", 4);

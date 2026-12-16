@@ -5,11 +5,14 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
 using MemFind.Chats;
+using Microsoft.Data.Sqlite;
 
 namespace MemFind.Usage;
 
 internal static class HistoryBackfill
 {
+    private static readonly byte[] EmptyHash = SHA256.HashData(ReadOnlySpan<byte>.Empty);
+
     public static int Run(string store, string database, TranscriptSources providers, bool includeAgents, bool full = false, TextWriter? report = null)
     {
         using var log = new HitLog(database);
@@ -46,7 +49,7 @@ internal static class HistoryBackfill
                     }
 
                     using var transaction = log.BeginBatch();
-                    var (added, hits, repeated) = Resume(log, store, provider, path, full, () => malformed++);
+                    var (added, hits, repeated) = Resume(log, transaction, store, provider, path, full, () => malformed++);
 
                     transaction.Commit();
                     files++;
@@ -71,13 +74,21 @@ internal static class HistoryBackfill
     ///     Records one transcript's hits from the turn where the previous read stopped, unless <paramref name="full" />.
     ///     The caller's transaction commits the rows and the new position together.
     /// </summary>
-    private static (long Added, long Hits, long Repeated) Resume(HitLog log, string store, string provider, string path, bool full, Action malformed)
+    private static (long Added, long Hits, long Repeated) Resume(
+        HitLog log,
+        SqliteTransaction transaction,
+        string store,
+        string provider,
+        string path,
+        bool full,
+        Action malformed
+    )
     {
         var size = new FileInfo(path).Length;
         var compressed = TranscriptFiles.IsCompressed(path);
         long from = 0,
             lines = 0;
-        if (!full && log.Transcript(path) is { } saved && TailHash(path, saved.Length) is { } hash && hash.AsSpan().SequenceEqual(saved.TailHash))
+        if (!full && log.Transcript(path, transaction) is { } saved && TailHash(path, saved.Length) is { } hash && hash.AsSpan().SequenceEqual(saved.TailHash))
         {
             if (saved.FileSize == size)
             {
@@ -178,6 +189,11 @@ internal static class HistoryBackfill
 
     private static byte[]? TailHash(string path, long length)
     {
+        if (length == 0)
+        {
+            return EmptyHash;
+        }
+
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         if (file.Length < length)
         {

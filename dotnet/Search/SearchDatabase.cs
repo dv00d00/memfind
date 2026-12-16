@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -13,7 +14,16 @@ internal static class SearchDatabase
     /// <summary>Bytes of each chat vector that chat_prefix holds: a Matryoshka prefix of the int8 vector.</summary>
     public const int ChatPrefix = 256;
 
+    private const string ModelKey = "model";
+    private const string DimensionKey = "dim";
+    private const string IncludeAgentsKey = "include_agents";
+    private const string SourcesKey = "sources";
+    private const string BuiltAtKey = "built_at";
+    private const string MemoryFtsHashKey = "memory_fts_hash";
     private const string ChatStampKey = "chat_vec_version";
+
+    private const string Disabled = "0";
+    private const string Enabled = "1";
 
     private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
     {
@@ -220,20 +230,81 @@ internal static class SearchDatabase
         }
     }
 
-    public static string? Setting(SqliteConnection db, string key)
+    private static string? Setting(SqliteConnection db, string key)
     {
         return Db.Scalar(db, "SELECT value FROM settings WHERE key = $key", ("$key", key)) as string;
     }
 
-    public static void Set(SqliteConnection db, string key, string value)
+    private static void Set(SqliteConnection db, string key, string value)
     {
         Db.Exec(db, "INSERT OR REPLACE INTO settings(key, value) VALUES ($key, $value)", ("$key", key), ("$value", value));
     }
 
+    public static string? ModelName(SqliteConnection db) => Setting(db, ModelKey);
+
+    public static bool HasMemoryIndex(SqliteConnection db, ModelSpec spec) => HasModel(db, spec) && Setting(db, BuiltAtKey) is not null;
+
+    public static void MarkMemoriesBuilt(SqliteConnection db) => Set(db, BuiltAtKey, DateTime.UtcNow.ToString("O"));
+
+    public static string? MemoryFtsHash(SqliteConnection db) => Setting(db, MemoryFtsHashKey);
+
+    public static void SetMemoryFtsHash(SqliteConnection db, string hash) => Set(db, MemoryFtsHashKey, hash);
+
+    /// <summary>Only a complete, valid pair can identify which transcripts the index covers.</summary>
+    public static (bool IncludeAgents, TranscriptSources Sources)? ChatSettings(SqliteConnection db)
+    {
+        using var command = Db.Command(
+            db,
+            $"""
+            SELECT (SELECT value FROM settings WHERE key = '{IncludeAgentsKey}'),
+                   (SELECT value FROM settings WHERE key = '{SourcesKey}')
+            """
+        );
+        using var row = command.ExecuteReader();
+        row.Read();
+        var agents = row.GetValue(0) as string;
+        var sources = row.GetValue(1) as string;
+        if (agents is null && sources is null)
+        {
+            return null;
+        }
+
+        bool? includeAgents = agents switch
+        {
+            Disabled => false,
+            Enabled => true,
+            _ => null,
+        };
+        if (includeAgents is null || !int.TryParse(sources, NumberStyles.None, CultureInfo.InvariantCulture, out var mask) || !ValidSources((TranscriptSources)mask))
+        {
+            Console.Error.WriteLine($"Invalid or incomplete chat settings ({IncludeAgentsKey}, {SourcesKey}). Run memfind index to rebuild chats.");
+            return null;
+        }
+
+        return (includeAgents.Value, (TranscriptSources)mask);
+    }
+
+    public static void SetChatSettings(SqliteConnection db, bool includeAgents, TranscriptSources sources)
+    {
+        if (!ValidSources(sources))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sources));
+        }
+
+        Db.Exec(
+            db,
+            $"INSERT OR REPLACE INTO settings(key, value) VALUES ('{IncludeAgentsKey}', $agents), ('{SourcesKey}', $sources)",
+            ("$agents", includeAgents ? Enabled : Disabled),
+            ("$sources", (int)sources)
+        );
+    }
+
+    private static bool ValidSources(TranscriptSources sources) => sources != 0 && (sources & ~TranscriptSources.All) == 0;
+
     /// <summary>Whether the store's vectors are this model's.</summary>
     public static bool HasModel(SqliteConnection db, ModelSpec spec)
     {
-        return Setting(db, "model") == spec.Name && Setting(db, "dim") == spec.Dim.ToString();
+        return ModelName(db) == spec.Name && Setting(db, DimensionKey) == spec.Dim.ToString();
     }
 
     /// <summary>
@@ -248,12 +319,12 @@ internal static class SearchDatabase
             return;
         }
 
-        if (Setting(db, "model") is { } model)
+        if (ModelName(db) is { } model)
         {
             Console.Error.WriteLine($"search index was built with model={model} — rebuilding for {spec.Name}");
             Db.Exec(
                 db,
-                """
+                $"""
                 INSERT INTO memory_fts(memory_fts) VALUES ('delete-all');
                 DELETE FROM memories;
                 INSERT INTO chat_fts(chat_fts) VALUES ('delete-all');
@@ -261,20 +332,21 @@ internal static class SearchDatabase
                 DELETE FROM chat_prefix;
                 DELETE FROM chat_files;
                 DELETE FROM doc_vec;
-                DELETE FROM settings WHERE key IN ('include_agents', 'sources', 'built_at');
+                DELETE FROM settings WHERE key IN ('{IncludeAgentsKey}', '{SourcesKey}', '{BuiltAtKey}', '{MemoryFtsHashKey}');
                 """
             );
             BumpChatStamp(db);
         }
 
-        Set(db, "dim", spec.Dim.ToString());
-        Set(db, "model", spec.Name);
+        Set(db, DimensionKey, spec.Dim.ToString());
+        Set(db, ModelKey, spec.Name);
     }
 
     /// <summary>The chat stamp: it changes in every transaction that writes chat rows. One point query on settings.</summary>
     public static long? ChatStamp(SqliteConnection db)
     {
-        return Setting(db, ChatStampKey) is { } stamp ? long.Parse(stamp) : null;
+        // An unreadable version must take the same SQLite fallback as a missing stamp.
+        return long.TryParse(Setting(db, ChatStampKey), NumberStyles.None, CultureInfo.InvariantCulture, out var stamp) ? stamp : null;
     }
 
     /// <summary>

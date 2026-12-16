@@ -54,7 +54,7 @@ internal static class TranscriptFiles
         return path.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static Stream Open(string path, int bufferSize = 1 << 20)
+    public static Stream Open(string path, int bufferSize = 256 * 1024)
     {
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize, FileOptions.SequentialScan | FileOptions.Asynchronous);
         if (!IsCompressed(path))

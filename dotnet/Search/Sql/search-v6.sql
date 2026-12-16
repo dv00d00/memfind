@@ -1,5 +1,6 @@
 -- One embedding model per store: settings holds its name and dimension (model, dim), the chat index options
--- (include_agents, sources) and the memory build time (built_at). Vectors are int8, one byte per dimension.
+-- (include_agents, sources), the memory build time (built_at) and the memory FTS fingerprint (memory_fts_hash).
+-- Vectors are int8, one byte per dimension.
 -- unicode61 keeps identifiers whole and matches case-insensitively.
 CREATE TABLE IF NOT EXISTS settings
 (

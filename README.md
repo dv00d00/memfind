@@ -369,8 +369,9 @@ also match the line anchor. A turn with no recorded display has unknown exposure
 ## Prompt context hook (Claude Code and Codex)
 
 `memfind context-hook` is the `UserPromptSubmit` hook for both Claude Code and
-Codex. It reads the hook event on stdin, searches the existing memory and chat
-indexes in-process and writes one JSON object,
+Codex. It reads the hook event on stdin and asks the resident host to search the
+existing memory and chat indexes. On a cold start it starts the host and runs
+the search locally. A successful match writes one JSON object,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`.
 It uses the `--model` value given on its command line, `gemma`, the default.
 

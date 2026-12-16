@@ -15,7 +15,7 @@ internal static class MemoryVectors
 
     public static (int Count, string Model, long VectorBytes) Stats(SqliteConnection db, ModelSpec spec)
     {
-        if (!SearchDatabase.HasModel(db, spec) || SearchDatabase.Setting(db, "built_at") is null)
+        if (!SearchDatabase.HasMemoryIndex(db, spec))
         {
             return (0, "(none)", 0);
         }
@@ -26,42 +26,37 @@ internal static class MemoryVectors
         return (reader.GetInt32(0), spec.Name, reader.GetInt64(1));
     }
 
-    public static IndexFile? Load(SqliteConnection db, ModelSpec spec)
+    public static List<IndexItem>? Load(SqliteConnection db, ModelSpec spec)
     {
-        if (!SearchDatabase.HasModel(db, spec) || SearchDatabase.Setting(db, "built_at") is not { } built)
+        if (!SearchDatabase.HasMemoryIndex(db, spec))
         {
             return null;
         }
 
-        var index = new IndexFile
-        {
-            Model = spec.Name,
-            Dim = spec.Dim,
-            BuiltAt = built,
-        };
+        var items = new List<IndexItem>();
         using var command = Db.Command(db, $"SELECT {ItemColumns}, m.vec FROM memories AS m ORDER BY m.id");
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
             var item = ReadItem(reader);
-            item.Vec = SqliteVectors.Widen(reader.GetFieldValue<byte[]>(7));
-            index.Items.Add(item);
+            item.Vec = reader.GetFieldValue<byte[]>(7);
+            items.Add(item);
         }
 
-        return index;
+        return items;
     }
 
     /// <summary>
-    ///     Replaces every memory; with <paramref name="text" /> (one title and body per item) the full text is rewritten
-    ///     in the same transaction, keyed by the new rows.
+    ///     Replaces every memory and keeps the full text in sync with the new rows in the same transaction.
+    ///     Omitting <paramref name="text" /> clears the full-text index.
     /// </summary>
-    public static void Replace(SqliteConnection db, ModelSpec spec, IndexFile index, IReadOnlyList<(string Title, string Body)>? text = null)
+    public static void Replace(SqliteConnection db, ModelSpec spec, IReadOnlyList<IndexItem> items, IReadOnlyList<(string Title, string Body)>? text = null)
     {
         SqliteVectors.Initialize(db, "memories", "vec", spec.Dim);
         using var transaction = db.BeginTransaction();
         SearchDatabase.UseModel(db, spec);
         Db.Exec(db, "DELETE FROM memories");
-        SearchDatabase.Set(db, "built_at", index.BuiltAt);
+        SearchDatabase.MarkMemoriesBuilt(db);
         using var insert = Db.Command(
             db,
             """
@@ -80,8 +75,8 @@ internal static class MemoryVectors
             ("$vec", Array.Empty<byte>())
         );
         insert.Prepare();
-        var ids = new List<long>(index.Items.Count);
-        foreach (var item in index.Items)
+        var ids = new List<long>(items.Count);
+        foreach (var item in items)
         {
             insert.Parameters["$file"].Value = item.File;
             insert.Parameters["$line"].Value = item.Line;
@@ -90,7 +85,7 @@ internal static class MemoryVectors
             insert.Parameters["$title"].Value = item.Title;
             insert.Parameters["$description"].Value = item.Description;
             insert.Parameters["$hash"].Value = item.TextHash;
-            insert.Parameters["$vec"].Value = SqliteVectors.Quantize(item.Vec);
+            insert.Parameters["$vec"].Value = item.Vec;
             ids.Add((long)insert.ExecuteScalar()!);
         }
 
