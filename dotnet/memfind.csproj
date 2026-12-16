@@ -25,7 +25,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Search/Sql/*.sql;Usage/Sql/*.sql" LogicalName="MemFind.Sql.%(Filename)%(Extension)" />
-    <PackageReference Include="Microsoft.DotNet.ILCompiler" Version="11.0.1" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="$(OnnxRuntimeVersion)" Condition="!$([MSBuild]::IsOSPlatform('OSX'))" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="$(OnnxRuntimeVersion)" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
