@@ -1,0 +1,62 @@
+<Project>
+  <PropertyGroup>
+    <_SqliteVectorVersion>1.2.0</_SqliteVectorVersion>
+    <_SqliteVectorRelease>https://github.com/sqliteai/sqlite-vector/releases/download/$(_SqliteVectorVersion)</_SqliteVectorRelease>
+    <_SqliteVectorRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_SqliteVectorRid>
+    <_SqliteVectorRid Condition="'$(_SqliteVectorRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_SqliteVectorRid>
+    <_SqliteVectorDirectory>$(BaseIntermediateOutputPath)sqlite-vector/$(_SqliteVectorVersion)/$(_SqliteVectorRid)</_SqliteVectorDirectory>
+    <_SqliteVectorLibrary Condition="$(_SqliteVectorRid.StartsWith('win-'))">vector.dll</_SqliteVectorLibrary>
+    <_SqliteVectorLibrary Condition="$(_SqliteVectorRid.StartsWith('osx-'))">vector.dylib</_SqliteVectorLibrary>
+    <_SqliteVectorLibrary Condition="$(_SqliteVectorRid.StartsWith('linux-'))">vector.so</_SqliteVectorLibrary>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_SqliteVectorArchive Include="windows-x86_64" Condition="'$(_SqliteVectorRid)' == 'win-x64'" Sha256="BAC76B4470C5FAD62A4F5D78FD209239A8E98181519E0214A05EF1B595095412" />
+    <_SqliteVectorArchive Include="macos-x86_64" Condition="'$(_SqliteVectorRid)' == 'osx-x64'" Sha256="8C9BE8B2F5847D94AF9DC8EA336101D27CC21615F50879F488C14B52B2B00D90" />
+    <_SqliteVectorArchive Include="macos-arm64" Condition="'$(_SqliteVectorRid)' == 'osx-arm64'" Sha256="9CEB95F2B4892B521F6F1A1A02B066AC41FFBCF265D8EB58AEC0CA3FD8AB186C" />
+    <_SqliteVectorArchive Include="linux-x86_64" Condition="'$(_SqliteVectorRid)' == 'linux-x64'" Sha256="68168F36E6004BD8EDCFF378B675FC881509C06EFE3E372CC61E81449B90BA49" />
+    <_SqliteVectorArchive Include="linux-arm64" Condition="'$(_SqliteVectorRid)' == 'linux-arm64'" Sha256="8B80B439001D3200D7E420AF93BC34806DD5E4485CD1ABF5345D634F2A59DCA1" />
+    <_SqliteVectorArchive
+      Include="linux-musl-x86_64"
+      Condition="'$(_SqliteVectorRid)' == 'linux-musl-x64'"
+      Sha256="5B67BE04AF10AC313E9C079B1F8FAF46B88DD2B03205F1A7CDF511977BF69ECC"
+    />
+    <_SqliteVectorArchive
+      Include="linux-musl-arm64"
+      Condition="'$(_SqliteVectorRid)' == 'linux-musl-arm64'"
+      Sha256="5DA2E97429942037ED489B1B8EF5CC0966EF3F957442247994A872C4CBA2419A"
+    />
+    <Content
+      Include="$(_SqliteVectorDirectory)/$(_SqliteVectorLibrary)"
+      Condition="'@(_SqliteVectorArchive)' != ''"
+      Link="sqlite-vector/$(_SqliteVectorLibrary)"
+      CopyToOutputDirectory="PreserveNewest"
+      CopyToPublishDirectory="PreserveNewest"
+      Visible="false"
+    />
+    <Content
+      Include="$(MSBuildThisFileDirectory)sqlite-vector.LICENSE.txt"
+      Link="sqlite-vector/LICENSE.txt"
+      CopyToOutputDirectory="PreserveNewest"
+      CopyToPublishDirectory="PreserveNewest"
+      Visible="false"
+    />
+  </ItemGroup>
+
+  <Target
+    Name="AcquireSqliteVector"
+    BeforeTargets="PrepareForBuild;GetCopyToOutputDirectoryItems;ComputeFilesToPublish"
+    Condition="'$(DesignTimeBuild)' != 'true'"
+    Inputs="$(MSBuildThisFileFullPath)"
+    Outputs="$(_SqliteVectorDirectory)/$(_SqliteVectorLibrary)"
+  >
+    <Error Condition="'@(_SqliteVectorArchive)' == ''" Text="SQLite Vector $(_SqliteVectorVersion) has no packaged build for $(_SqliteVectorRid)." />
+    <DownloadFile SourceUrl="$(_SqliteVectorRelease)/vector-@(_SqliteVectorArchive)-$(_SqliteVectorVersion).zip" DestinationFolder="$(_SqliteVectorDirectory)">
+      <Output TaskParameter="DownloadedFile" ItemName="_SqliteVectorZip" />
+    </DownloadFile>
+    <VerifyFileHash File="@(_SqliteVectorZip)" Hash="@(_SqliteVectorArchive->'%(Sha256)')" />
+    <Unzip SourceFiles="@(_SqliteVectorZip)" DestinationFolder="$(_SqliteVectorDirectory)" />
+    <Error Condition="!Exists('$(_SqliteVectorDirectory)/$(_SqliteVectorLibrary)')" Text="SQLite Vector archive did not contain $(_SqliteVectorLibrary)." />
+    <Touch Files="$(_SqliteVectorDirectory)/$(_SqliteVectorLibrary)" />
+  </Target>
+</Project>

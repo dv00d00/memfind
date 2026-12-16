@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Spike: llama.cpp vs ONNX Runtime query embedding, built NativeAOT like the memfind host. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <RootNamespace>EmbedBench</RootNamespace>
+    <!-- llama.cpp b13095 from winget (ggml.llamacpp). -->
+    <LlamaDir Condition="'$(LlamaDir)' == ''">$(LOCALAPPDATA)\Microsoft\WinGet\Packages\ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe</LlamaDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile
+      Include="../../dotnet/Search/Embedder.cs;../../dotnet/Search/ModelSpec.cs;../../dotnet/Search/IQueryEmbedder.cs;../../dotnet/Search/TokenEncoder.cs;../../dotnet/Search/Llama/LlamaNative.cs;../../dotnet/Search/Llama/LlamaEmbedder.cs"
+      LinkBase="Search"
+    />
+    <ProjectReference Include="../../engines/GemmaCpu/GemmaCpu.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.1" />
+    <None
+      Include="$(LlamaDir)\llama.dll;$(LlamaDir)\ggml.dll;$(LlamaDir)\ggml-base.dll;$(LlamaDir)\ggml-cpu-*.dll;$(LlamaDir)\libomp.dll"
+      CopyToOutputDirectory="PreserveNewest"
+      CopyToPublishDirectory="PreserveNewest"
+      Link="%(Filename)%(Extension)"
+    />
+  </ItemGroup>
+</Project>

@@ -4,7 +4,7 @@
   hook_replay.py score O1 O2 ...
 Score: memory hit@3 = a labelled note among the memory lines; also lines per context and empty contexts.
 """
-import argparse, json, os, re, subprocess
+import argparse, json, ntpath, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 
@@ -32,19 +32,25 @@ def parse(out):
     ctx = json.loads(out)['hookSpecificOutput']['additionalContext'].split('\n')[1:]
     mem, chat = [], []
     for line in ctx:
-        m = re.match(r'\s+[\d.]+\s+(\S+)\s+(\S+)', line)
+        m = re.match(r'\s+[\d.]+\s+(\S+)\s+(.+?\.(?i:md|jsonl(?:\.zst)?))(?::(\d+))? {2,}', line)
         if not m:
             continue
-        (mem if m[1] == 'memory' else chat).append(os.path.basename(m[2].split(':')[0]).lower() if m[1] == 'memory' else m[2])
+        if m[1] == 'memory':
+            mem.append(ntpath.basename(m[2]).lower())
+        elif m[3]:
+            chat.append(f'{m[2]}:{m[3]}')
     return mem, chat
 
 
 def score(a):
     runs = {}
     for path in a.results:
-        for l in open(path, encoding='utf-8'):
-            r = json.loads(l)
-            runs.setdefault(r['name'], {})[r['id']] = r
+        with open(path, encoding='utf-8') as results:
+            for line_number, line in enumerate(results, 1):
+                r = json.loads(line)
+                if exit_code := r.get('exit', 0):
+                    raise SystemExit(f"{path}:{line_number}: {r['name']} failed for {r['id']} (exit {exit_code})")
+                runs.setdefault(r['name'], {})[r['id']] = r
     names = list(runs)
     ids = sorted(set.intersection(*(set(v) for v in runs.values())))
     base = names[0]

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>GemmaCpu</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GemmaCpuCheck" />
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.1" />
+    <PackageReference Include="System.Numerics.Tensors" Version="11.0.1" />
+  </ItemGroup>
+</Project>

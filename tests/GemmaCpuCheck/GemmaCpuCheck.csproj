@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Checks GemmaCpu against ONNX Runtime and benchmarks it; not part of memfind. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../engines/GemmaCpu/GemmaCpu.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <Using Include="GemmaCpu.ForwardPass" />
+    <Using Include="GemmaCpu.MatMul" />
+    <Using Include="GemmaCpu.Onnx" />
+    <Using Include="GemmaCpu.Threads" />
+    <Using Include="GemmaCpu.Weights" />
+  </ItemGroup>
+</Project>

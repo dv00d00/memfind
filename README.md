@@ -1,30 +1,38 @@
 # memfind
 
 Semantic search over a Markdown memory store, Codex memory, and local Claude Code and Codex transcripts.
-One NativeAOT executable, no service, no server. Embeddings run locally; model weights are downloaded on first use.
+One NativeAOT executable with an optional local process that keeps a query model loaded between prompts.
+Embeddings run locally, and first use downloads the model weights.
 
 ## Run locally
 
-Requires the .NET 10 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
+The .NET CLI lives in `dotnet/`.
+Open `memfind.slnx` in Rider to work on the .NET CLI and its contract tests.
+
+Requires the .NET 11 SDK. On macOS the CPU ONNX Runtime package is selected automatically;
 Windows and Linux retain the GPU package (CPU inference also works with it).
 Intel macOS selects ONNX Runtime 1.23.2 because the newer packages no longer contain
 `osx-x64` native binaries; Apple Silicon uses 1.32.0.
 
 ```sh
 dotnet build -c Release
-dotnet run -c Release --no-build -- index
-dotnet run -c Release --no-build -- "what did we decide about deployment"
-dotnet run -c Release --no-build -- stats --json
-python3 tests/smoke.py
-# Or test a published executable: python3 tests/smoke.py path/to/publish/memfind
-# Two-model regression (downloads Gemma 2 too): python3 tests/models.py path/to/publish/memfind
+dotnet run --project dotnet -c Release --no-build -- index
+dotnet run --project dotnet -c Release --no-build -- "what did we decide about deployment"
+dotnet run --project dotnet -c Release --no-build -- stats --json
+dotnet run --project tests/HookContracts -c Release --no-build
+dotnet run --project tests/HookContracts -c Release --no-build -- --cli dotnet/bin/Release/net11.0/memfind.dll
+# To test a native release, pass its executable path to --cli.
 ```
 
-The smoke check creates isolated Claude/Codex/memory fixtures and runs real gemma embeddings,
-search, show, incremental updates, agent filtering, deletions and memory edits. It needs the
-first-use model download, and does not index or change your real histories.
+The CLI contracts use isolated Claude, Codex and memory fixtures. They cover search, show,
+incremental updates, agent and source filtering, memory edits, title changes, full-text fusion and the resident host.
+The CLI suite runs offline and requires Gemma in the local model cache.
 
-To publish a native executable for the current platform: `dotnet publish -c Release`.
+Publish the native executable with `dotnet publish dotnet/memfind.csproj -c Release`.
+
+## SQLite schema changes
+
+The CLI embeds the schema scripts in `dotnet/Search/Sql/` and `dotnet/Usage/Sql/`. Each database checks SQLite's `user_version` and applies its scripts in one transaction. `hits.db` holds observed displays and opens, so upgrades preserve existing rows. `memfind.db` holds the search index, which the indexer can rebuild from its sources when its schema changes. Both upgrade paths refuse a newer schema version.
 
 ## Source paths
 
@@ -65,16 +73,17 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --memories` | Search memories only |
 | `memfind show <file>:<line> [-c N]` | Print that transcript message in full, with neighbours |
 | `memfind stats` | What is indexed |
+| `memfind backfill-hits [database]` | Replay recorded hook displays and successful reads from Claude and Codex into a local SQLite database |
 | `memfind collection add <name> <folder>` | Register a folder of Markdown (`*.md`, recursive) as a document collection |
 | `memfind collection remove <name>` / `list` | Drop a collection and its index / list them |
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
 | `memfind <query words...> --collection <name>` | Search one collection |
 | `memfind context-hook` | Claude Code / Codex UserPromptSubmit hook, JSON on stdin/stdout |
-| `memfind serve` | Keep one query session loaded for chat searches and `context-hook` over separate per-user named pipes |
+| `memfind serve` | Keep a model loaded for one store. `context-hook` starts a host on demand. Windows clients can also search chats over a separate named pipe. |
 | `memfind --help` | Usage |
 
-Every command takes `--model gemma|gemma2` or a comma list such as `gemma,gemma2`; `gemma` is the default.
-On `index`, a list builds each model in turn; on a query it searches with each and fuses the rankings.
+A store holds one embedding model, `gemma`, the default for `--model`. A comma list is rejected (exit 2).
+Indexing with a model other than the store's drops every vector, so memories, chats and documents are embedded again.
 
 ## Flags
 
@@ -91,14 +100,14 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 | `--memories` / `--memory-only` | queries | Search memories only; with `--chats` it is an error (exit 2) |
 | `--all` | queries | Search everything — the default, accepted for old callers |
 | `--chats-only` / `--memory-only` | `index` | Skip the other half |
-| `--rebuild` | `index` | Ignore the incremental state, re-read every transcript and document (document vectors of unchanged passage text are kept) |
+| `--rebuild` | `index` | Re-read the selected transcripts and documents. With `--docs` or `--collection`, also recompute the selected document vectors. |
 | `--docs` | `index`, queries | Index / search document collections only |
 | `--collection <name>` | `index`, queries | Index / search that collection only |
 | `--no-fts` | queries | Leave the full-text (BM25) leg out of the fusion: vectors only, as before |
 | `--fts-weight <w>` | queries | RRF weight of the BM25 leg (default 0.25) |
 | `--no-agents` | `index` | Skip subagent transcripts and sidechain messages (indexed by default; `--include-agents` is accepted and does nothing) |
-| `--sources <list>` | `index` | `claude`, `codex` or `claude,codex` (default both). Codex means its rollouts and its memories. Changing it rebuilds the chat index and rewrites the memory index; on other commands it is validated and ignored. E.g. `memfind index --sources claude`: Codex can import Claude chats, which indexes them twice |
-| `--model <name>` | `index`, queries, `stats` | `gemma` (default), `gemma2`, or a comma list such as `gemma,gemma2` |
+| `--sources <list>` | `index`, `backfill-hits` | `claude`, `codex` or `claude,codex` (default both). For indexing, Codex includes its rollouts and memories; changing sources rebuilds the chat index and rewrites the memory index. For hit backfill, sources select which transcripts to replay. |
+| `--model <name>` | `index`, queries, `stats` | `gemma` (the default and only model) |
 | `--gpu` | `index` | Try the CUDA execution provider, fall back to CPU |
 | `--threads N` | all | Intra-op and parse threads (default: half the cores; a search uses 4 intra-op) |
 | `--offline` | all | Fail instead of downloading missing model files |
@@ -107,48 +116,50 @@ On `index`, a list builds each model in turn; on a query it searches with each a
 
 ## Resident chat search on Windows
 
-Start `memfind serve --model gemma --offline` to keep the CPU model warm. From PowerShell 7.2+:
+Start `memfind serve --offline` or let `context-hook` start it. In PowerShell 7.2 or later, run
 
 ```powershell
 & .\tools\Search-MemFind.ps1 -Query 'How did we tune the ONNX graph?' -K 5 -Verbose
 ```
 
-The script returns the same objects as `memfind --chats --model gemma --offline --json -- <query>`,
-including the full-text leg. It uses a live host for the selected store without starting a new process.
-If the host is absent, ambiguous or unavailable it runs the offline CLI once. Use `-RequireHost` to
-disable fallback, `-Exe` to override the fallback executable, and `-Store` to match a custom `serve --store`.
-The script never starts a server. The optional prompt hook can still start one on demand.
+The script asks the CPU host for the selected store and returns the same fields as
+`memfind --chats --offline --json -- <query>`. The `--` separator treats command names
+and flags in the query as literal text. Use `-Store` to match `serve --store`.
+If a single matching host cannot answer, the script runs `memfind.exe` from PATH once.
+Use `-Exe` to choose the fallback binary or `-RequireHost` to disable fallback.
 
-Each connection carries one UTF-8 JSON line in each direction. Send `{"query":"ONNX","k":5}` followed by
-LF (16 KiB including LF, k defaults to 5 and ranges from 1 to 100). The reply contains a `hits` array
-or an `error` code. The server selects the store, model and device at startup and reads the current index
-for each request. Both successful searches and hook queries refresh the idle timer (default 30 minutes).
+The chat pipe accepts one UTF-8 JSON line per connection, for example
+`{"query":"ONNX","k":5}` followed by LF. The request limit is 16 KiB including LF.
+`k` defaults to 5 and must be between 1 and 100. The reply contains `hits` or an `error` code.
+Search includes BM25 with the host's fusion weight. The host selects the store at startup.
+Separate active stores use separate processes. Both chat searches and hook requests reset
+the idle timer.
 
 ## Full text and fusion
 
 `index` also writes `<store>/.memfind/memfind.db` (SQLite, WAL). It holds an FTS5 index over the memories
 (title, description and index hook, plus the whole note body, which the vectors never see) and the chat
-chunks (whole text, not the 300-character preview). A query runs each model's cosine ranking and the BM25
+chunks (whole text, not the 300-character preview). A query runs the model's cosine ranking and the BM25
 ranking and fuses them with RRF (k = 60; the BM25 leg weighted by `--fts-weight`, default 0.25). An exact
 identifier, item number or section number (`submissionAuthorityInd`, `75870`, `127A`) is then found even
 when no vector ranks it. With full text, the score column is the fused score, and `--json` carries
 `models` with an `fts` leg. `--no-fts` gives the old vector-only search. The prompt hook uses full text
 only with `context-hook --fts`. There the BM25 leg only reorders hits; every hit still needs a model
-cosine above its floor.
+cosine above its floor. Each full-text row is keyed by its memory or chat row and written in the same
+transaction as the vector, so the two indexes always hold the same items.
 
 The tokenizer is `unicode61 remove_diacritics 2`, without stemming. A query word with inner punctuation
 (`MN.1.1`, `GK_COMMENTS`) becomes a phrase of its parts. Every term is quoted, so FTS5 syntax in a query
 has no effect. Common English stopwords are dropped.
 
-An existing store needs no migration step. The next `memfind index` creates `memfind.db` and fills the
-memory and chat full text by parsing alone, with no embedding. Until then, searches use vectors only.
+Run `memfind index` after upgrading to populate each selected corpus. Searches reuse those indexes across sessions.
 
 ## Document collections
 
 ```sh
 memfind collection add medicare C:\Git\docs\medicare\official\md
-memfind index --collection medicare --model gemma,gemma2 --gpu
-memfind submissionAuthorityInd --collection medicare -k 5          # every model with vectors, plus BM25
+memfind index --collection medicare --gpu
+memfind submissionAuthorityInd --collection medicare -k 5          # vectors plus BM25
 memfind how long must an assignment agreement be kept --docs --json
 memfind show C:\Git\docs\medicare\official\md\law\act-c138-v2-health-insurance-act-1973.md:2391 -c 1
 ```
@@ -159,8 +170,8 @@ is cut between rows (pipe tables at each row, HTML tables at `</tr>`). Every pie
 row(s). Each passage keeps its heading path and its 1-based line range. The text that is embedded,
 indexed and returned has HTML tags, entities, Markdown escapes and `**` removed. The YAML front matter is
 read: `title`, `publisher`, `source_url`, `captured`, `last_updated`, `source_page`, `source_file`,
-`topic`. There is no cap on hits per file. Without `--model`, a document search uses every model the collection has
-vectors for; each leg ranks at least 60 candidates before the fusion.
+`topic`. There is no cap on hits per file. The vector and BM25 legs each rank at least 60 candidates before
+the fusion.
 
 A doc hit prints five lines:
 
@@ -183,7 +194,9 @@ In `--json`, a doc hit has these fields:
 (`--json`: `path`, `lineFrom`, `lineTo`, `heading`, `anchor`, `text`).
 
 Re-indexing works per file: size and time first, then SHA-256. A changed file is replaced in one
-transaction, and passages whose text did not change keep their vectors. Vectors are embedded afterwards in
+transaction. Reuse requires the same title, heading and passage text. To repair vectors from
+an older build after a title change, run `memfind index --collection <name> --rebuild`.
+Vectors are embedded afterwards in
 slices of 1,024 passages, each committed, so an interrupted index resumes where it stopped. A plain
 `memfind index` (for example from SessionStart) refreshes the passages and full text of every registered
 collection but embeds nothing. It names the passages that still lack vectors; `index --docs` or
@@ -220,8 +233,8 @@ Chat hit, three lines — score row, anchor, preview:
 
 The second line is the anchor: feed it straight to `memfind show`.
 
-Under a model list such as `--model gemma,gemma2` the score column is the fused score and the first
-line ends with the legs that produced it: `[gemma #1 0.592 gemma2 #1 0.780]`.
+With full text (the default) the score column is the fused score and the first line ends with the legs
+that produced it, for example `[gemma #1 0.592 fts #1 7.310]`.
 
 `show`, one header plus the full text per message, blank line between; the anchored message's
 header starts with `>>>` instead of `---`:
@@ -247,10 +260,10 @@ Text mode renders chat time locally. `score` is rounded to 4 decimals.
 | `show` | `role`, `ts`, `line`, `uuid`, `anchor` (bool), `text` (full) |
 | `stats` | `store`, `memories`, `memoryBytes`, `memoryModel`, `chatItems`, `transcripts`, `chatModel`, `includeAgents`, `metaVersion`, `vecBytes`, `metaBytes`, `stateBytes`, `threads`, `batch`, `cores`, `models` |
 
-Under a model list a hit's `score` is the fused score and it carries `models`, one object per
-contributing leg: `{model, score, rank}` — that leg's own cosine and 1-based rank. `stats` always
-carries `models`, one object per model with an index on disk: `{key, memories, memoryBytes,
-memoryModel, chatItems, transcripts, chatModel, vecBytes}`; the top-level fields stay gemma's.
+With full text a hit's `score` is the fused score and it carries `models`, one object per
+contributing leg: `{model, score, rank}` — the model's cosine or the `fts` BM25 score, and the 1-based rank.
+`stats` carries `models`, one object for the store's model: `{key, memories, memoryBytes,
+memoryModel, chatItems, transcripts, chatModel, vecBytes}`, the same values as the top-level fields.
 
 `line` is the 1-based line of the message's JSONL record in `file`; `uuid` is that record's
 top-level `uuid`. A long message is split into chunks that share `line` and `uuid` and differ by
@@ -258,88 +271,57 @@ top-level `uuid`. A long message is split into chunks that share `line` and `uui
 
 ## On disk
 
-All under `<store>/.memfind/` (with a `.gitignore` of `*`).
+The store keeps its databases under `<store>/.memfind/`.
 
-| File | Schema |
+| File | Contents |
 | --- | --- |
-| `index.json` | `{model, dim, builtAt, items:[{file, theme, title, description, vec[dim]}]}` — the memory index, read whole |
-| `chats.vec` | Raw little-endian `float32[dim]` per item, back to back; item *i* is at `i * dim * 4` bytes. Memory-mapped at search time |
-| `chats.meta.jsonl` | One object per item, in `chats.vec` order: `{i, file, source, session, cwd, role, ts, line, uuid, chunk, text}`. `file` is an absolute native path; `text` is the 300-char preview |
-| `chats.state.json` | `{model, dim, metaVersion, includeAgents, sources (1 claude, 2 codex, 3 both; absent means both), files:[{path, length, lines, lastWriteUtc, itemsFrom, itemsCount}]}` — the incremental state: bytes and lines already consumed per transcript (compressed file size for archives), and the item range they produced |
+| `memfind.db` | Memory and chat vectors of the store's one model with their full-text rows, chat source anchors and checkpoints, document collections, passages and vectors, and the settings that name the model. SQLite uses WAL mode. |
+| `hits.db` | Durable observations of displays and confirmed opens. Rebuilding the search index preserves the observations. |
+| `index.lock` | Coordinates concurrent indexers for this store. |
 
-Index progress reports processed fragments and characters per second (current interval and
-overall embedding average). Characters count the text supplied to the embedder, excluding
-JSON records and tool output; the count uses .NET UTF-16 string length.
+The first command that opens a schema 3, 4 or 5 search database for writing upgrades it to schema 6 in one transaction, then compacts a schema 3 or 4 one. Gemma's vectors, the full text and the chat checkpoints are kept, so nothing is embedded again; vectors of other models are dropped. A transcript whose full text and vectors disagree is dropped and read again by the next `index`. Older databases are rebuilt by `index`; registered collections survive. The memory indexer can reuse legacy JSON vectors when the model, dimension and source text hash match. The chat indexer publishes vectors, full text, metadata and resume offsets together. Old chat sidecars can be retained for rollback.
 
-Each model keeps its own set and inserts its key into the names above: `index.gemma.json`,
-`chats.gemma.vec`, `chats.gemma.meta.jsonl`, `chats.gemma.state.json`, and `.gemma2` likewise.
-Files without a key are left from a removed model; memfind ignores them. `dim` is 768.
-
-`metaVersion` is the layout of `chats.meta.jsonl` (currently **3**). Version 3 adds absolute paths and source tags for mixed Claude/Codex roots. A search against an older one
-fails with `chats.meta.jsonl is old — run: memfind index --rebuild` and exit 1; `index` rebuilds
-from scratch on the mismatch instead.
+Vectors are int8 BLOBs, one byte per dimension. SQLite Vector performs exact cosine search inside SQLite. Chat search scans `chat_prefix`, the first 256 bytes of each chat vector, for 200 candidates, then ranks them by the full vector. A store whose prefix rows do not match its chat rows uses the full scan. A collection filter applies before the top-k limit. Hits carry their original source anchors. In `stats --json`, `memoryBytes` and `vecBytes` count vector payload bytes. `dbBytes` is the main database file size. The legacy `metaBytes` and `stateBytes` fields are zero because SQLite now owns that storage.
 
 ## Models
 
 | Key | Model | Dim | Files in the OS local application data directory under `memfind/<model>/` |
 | --- | --- | --- | --- |
 | `gemma` (default) | embeddinggemma-300m, int8 | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` |
-| `gemma2` | EmbeddingGemma 2 (google/embeddinggemma-2), text path, int8 ONNX by onnx-community, pinned revision, SHA-256 checked | 768 | `model_quantized.onnx`, `model_quantized.onnx_data`, `tokenizer.model` (Google's) |
-
-gemma2's index files carry `.gemma2` (`index.gemma2.json`, `chats.gemma2.vec`, ...). Its graph also takes
-image, video and audio features; memfind feeds them empty. See docs/rag.md for the files, hashes and the
-measurements.
 
 Downloaded from huggingface.co on first use; `show` never loads a model. gemma's weights are
 external to the graph, so both `.onnx` files must keep their published names and sit together.
-Each model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
-and 512/256 token caps are shared, so the chat chunking means the same thing under either.
+The model prefixes what it embeds (`task: search result | query: ` and `title: none | text: `),
+with 512/256 token caps.
 
-For `gemma` on CPU, indexing and queries both use the same ONNX file, enable prepacking,
-and set `session.disable_quant_qdq=1` so ONNX Runtime can fold constant dequantizations
-when loading the session. This trades startup work for faster repeated calls.
+### CPU query host and optional Gather-first graph
 
-### Optional Gather-first patch for EmbeddingGemma 300M INT8
+On CPUs with AVX2 and FMA the host tries GemmaCpu first. Set `MEMFIND_QUERY_ENGINE=ort`
+to use ONNX Runtime. Indexing still uses ONNX Runtime. The host keeps a copy of the
+256-dimensional chat prefixes in memory. A change to the SQLite chat version makes the
+host use SQL while it refreshes that copy in the background.
 
-The [tested export](https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/tree/5090578d9565bb06545b4552f76e6bc2c93e4a66)
-dequantizes the entire 262144 × 768 token table before `Gather`. That produces a
-768 MiB FP32 table. [The patch](tools/gemma_gather_first.py) gathers INT8 rows using
-`input_ids` first, then converts just those rows to FP32. A 12-token input needs
-36 KiB for that output. Padding tokens are included. The reorder is valid because
-the table shares a single scale and zero point.
+GemmaCpu accepts both the original model and the optional Gather-first layout.
+In the [supported export](https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/tree/5090578d9565bb06545b4552f76e6bc2c93e4a66)
+one scale and zero point apply to the entire token table. Gathering int8 rows first lets
+ONNX Runtime dequantize just those rows. The default download stays unchanged.
 
-Run once after the model download, between indexing jobs. Python 3.11+ and the
-`onnx` package are needed only for patching. On Windows in PowerShell:
+To try this with Python 3.11+ between indexing jobs, stop the host and run
 
 ```powershell
-python -m pip install onnx==1.23.2
+python -m pip install onnx
 $model = "$env:LOCALAPPDATA\memfind\embeddinggemma-300m-int8\model_quantized.onnx"
 python tools/gemma_gather_first.py $model
+# To undo the change
+python tools/gemma_gather_first.py $model --restore
 ```
 
-The script checks SHA-256 for the original graph and external weights, verifies
-the new graph and replaces only the `.onnx` file. It keeps the original alongside
-it as `.original-172efde319fe`. Repeating the command is safe. Unknown exports
-are rejected. To undo, run `python tools/gemma_gather_first.py $model --restore`.
-
-New sessions use the changed file. Already loaded sessions keep their previous
-graph. To build a fresh chat index with the same graph used for search, run
-`memfind index --chats-only --model gemma --rebuild` after patching. Run
-`python tests/smoke.py` after a Release build to exercise the full model in ONNX
-Runtime. The standard ONNX checker alone cannot validate the original export's
-`SimplifiedLayerNormalization` operator.
-
-### `--model gemma,gemma2`
-
-Each leg is searched separately and the rankings are fused with RRF,
-`sum over legs of 1 / (60 + rank)`, taking 3k from each leg and cutting to k. The models' cosines
-are on different scales (gemma2's sit far higher), so nothing but the ranks is comparable. A leg with no index on disk prints
-one line to stderr and is skipped; with no legs left the query exits 1.
+The tool checks the graph and external weight hashes, saves a backup next to the graph
+and verifies the new graph before replacement. New sessions load the selected graph.
 
 ### `--gpu`
 
-`index --gpu` tries CUDA auto-detection on Windows and reports CPU fallback elsewhere. The package is `Microsoft.ML.OnnxRuntime.Gpu`,
-which includes a 187 MiB `onnxruntime_providers_cuda.dll` on Windows x64.
+`index --gpu` tries CUDA auto-detection on Windows and reports CPU fallback elsewhere. Windows builds include the CUDA provider from `Microsoft.ML.OnnxRuntime.Gpu`.
 
 cuDNN 9 ships separately from that package and a missing one surfaces as `NOT_IMPLEMENTED` on the
 first `Run`, too late to fall back — so both directories are located up front and put on `PATH`,
@@ -362,14 +344,35 @@ Measured here (RTX 5060, cuDNN 9.26, 256-token chunks, batch 64): gemma int8 13.
 vs 182.5 on CUDA. The gemma memory index takes 29.9 s on CPU and 4.7 s on
 GPU. Queries are ~40 ms, so search has no `--gpu`.
 
+## Historical hit data
+
+`backfill-hits --store <memory directory>` reads the original transcripts, including subagents and archived Codex rollouts.
+The default destination is `<store>/.memfind/hits.db`. An optional database path allows a separate trial.
+Use `--sources claude` or `--sources codex` to import one provider. Replaying the same observations is idempotent.
+
+Each `events` row identifies the provider, session, turn (when available), UTC time in .NET ticks, and action.
+For `shown`, the ordered `hits` contain the paths and scores printed by the hook at the time. For `opened`,
+the hit identifies a confirmed tool read. Both use the same `sources` table. Historical note types and
+unrecorded scores remain NULL. The database stores source references and event metadata without chat text.
+
+```sql
+SELECT e.provider, e.action, count(DISTINCT e.id) AS events, count(*) AS hits
+FROM events e JOIN hits h ON h.event_id = e.id
+GROUP BY e.provider, e.action;
+```
+
+An open is evidence that the tool retrieved content. Shell commands must identify an individual source and
+have a successful result. Compound commands with ambiguous output are skipped. To measure opens following
+a display, match provider, session, known turn, source, and time order. For a particular chat passage,
+also match the line anchor. A turn with no recorded display has unknown exposure.
+
 ## Prompt context hook (Claude Code and Codex)
 
 `memfind context-hook` is the `UserPromptSubmit` hook for both Claude Code and
 Codex. It reads the hook event on stdin, searches the existing memory and chat
 indexes in-process and writes one JSON object,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`.
-It uses the `--model` value given on its command line (`gemma`, `gemma2` or a
-comma list, whose rankings it fuses with RRF) and defaults to `gemma`.
+It uses the `--model` value given on its command line, `gemma`, the default.
 
 `additionalContext` is one header line, then one line per hit: memories first,
 then chat transcripts, at most `-k` (default 3) of each after the filters below.
@@ -397,12 +400,9 @@ indexes, and skips retrieval if any selected model file is missing/empty or a
 selected model has neither a memory nor a chat index. Only already-built indexes
 are searched; build the chat index separately to include transcripts.
 
-The similarity floor is per model, on that model's cosine: gemma 0.38 (an initial
-local probe setting), gemma2 0.74 (its null p99.5); neither is a calibrated
-confidence probability. With a model list a hit
-passes when at least one of its legs clears its own model's floor, and its similarity
-is the highest cosine among the legs that do. Memories keep their search-score order
-(RRF when fused, cosine for a single model). The hook retrieves 64 candidates per
+The similarity floor is on the model's cosine: gemma 0.38 (an initial local probe
+setting), not a calibrated confidence probability. Memories keep their search-score order
+(RRF when fused with full text, otherwise cosine). The hook retrieves 64 candidates per
 source, so this orders that candidate subset, not the whole corpus. Ordinary CLI
 search keeps its existing ordering.
 

@@ -4,12 +4,14 @@ param(
     [Parameter(Mandatory, Position=0)][ValidateScript({ ![string]::IsNullOrWhiteSpace($_) })][string]$Query,
     [ValidateRange(1,100)][int]$K = 5,
     [string]$Store = $env:MEMFIND_STORE,
-    [string]$Exe = "$env:LOCALAPPDATA\memfind\bin\memfind.exe",
+    [string]$Exe = 'memfind.exe',
     [switch]$RequireHost
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'Resident pipe discovery requires Windows' }
 if (!$Store) { $Store = "$env:LOCALAPPDATA\memfind\memory" }
+if ($Store -eq '~' -or $Store -match '^~[\\/]') { $Store = $HOME + $Store.Substring(1) }
 $Store = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([Environment]::ExpandEnvironmentVariables($Store))
 $path = [IO.Path]::TrimEndingDirectorySeparator($Store).ToUpperInvariant()
 $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($path))).Substring(0,16).ToLowerInvariant()
