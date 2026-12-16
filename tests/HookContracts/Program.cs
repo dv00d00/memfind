@@ -808,6 +808,16 @@ static void HistoryResumeContracts(string root)
         File.WriteAllText(rollout, Meta("codex-r2") + Turn("t3") + Turn("t4"));
         Check(Backfill().Contains("2 new events, 2 new hits, 0 already seen"), "a rewritten transcript is read from the start");
         Check(Turns() == "t1,t2,t3,t4", "rewritten transcript events");
+
+        // backfill-hits --transcript: one transcript, capped by a clock.
+        File.AppendAllText(rollout, Turn("t5"));
+        HistoryBackfill.Resume(store, database, rollout, 0);
+        Check(Turns() == "t1,t2,t3,t4", "an expired clock reads nothing");
+        HistoryBackfill.Resume(store, database, rollout, long.MaxValue);
+        Check(Turns() == "t1,t2,t3,t4,t5", "a stopped read resumes");
+        Check(Backfill().Contains("0 new events, 0 new hits, 0 already seen"), "backfill skips what a single-transcript read recorded");
+        HistoryBackfill.Resume(store, database, Path.Combine(root, "elsewhere", "rollout.jsonl"), long.MaxValue);
+        Check(Turns() == "t1,t2,t3,t4,t5", "a path outside the transcript roots is ignored");
     }
     finally
     {

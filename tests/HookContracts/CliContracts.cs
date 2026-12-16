@@ -31,6 +31,7 @@ internal static class CliContracts
 
     private static void Verify(string exe, string root)
     {
+        string? stdin = null;
         var store = Folder("store with spaces");
         var claude = Folder("claude");
         var codexHome = Folder("codex-home");
@@ -225,6 +226,37 @@ internal static class CliContracts
             Call(0, "index", "--docs", "--rebuild");
             Check(Db.Scalar(db, "SELECT count(DISTINCT v) FROM doc_vec") is 2L, "explicit document rebuild replaces stale vectors");
         }
+
+        // context-hook starts a detached backfill-hits --transcript that records the transcript's finished turns.
+        File.AppendAllText(hooked, Shown("p3") + Prompt("p4", "a-p3"));
+        stdin = JsonSerializer.Serialize(
+            new
+            {
+                hook_event_name = "UserPromptSubmit",
+                prompt = "next",
+                session_id = "hooked",
+                transcript_path = hooked,
+                cwd = root,
+            }
+        );
+        Call(0, "context-hook");
+        Until(
+            () => HookedHits() == "opened:p1,shown:p1,shown:p2,shown:p3|" + (new FileInfo(hooked).Length - Prompt("p4", "a-p3").Length),
+            "context-hook records the finished turn"
+        );
+        File.AppendAllText(hooked, Shown("p4") + Prompt("p5", "a-p4"));
+        Call(0, "context-hook");
+        Call(0, "context-hook");
+        stdin = null;
+        Until(
+            () => HookedHits() == "opened:p1,shown:p1,shown:p2,shown:p3,shown:p4|" + (new FileInfo(hooked).Length - Prompt("p5", "a-p4").Length),
+            "concurrent detached backfills record the next turn once"
+        );
+        File.AppendAllText(hooked, Shown("p5"));
+        var backfill = Invoke(0, true, "backfill-hits").Output;
+        Check(backfill.Contains("claude: 3 transcripts, 1 new events, 1 new hits, 0 already seen"), $"backfill resumes where the hook stopped: {backfill}");
+        Check(HitEvents().EndsWith(",shown:p4,shown:p5"), "backfill adds only the unseen turn");
+        Console.WriteLine("PASS: context-hook records finished turns through a detached backfill-hits --transcript");
 
         // The prompt hook asks the serve host for its whole output; without a host it computes the same bytes itself.
         var hookLog = Path.Combine(root, "hook.log");
@@ -534,6 +566,36 @@ internal static class CliContracts
                 }
             );
 
+        // The hooked transcript's events, then its saved resume offset.
+        string HookedHits()
+        {
+            using var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "hits.db")};Pooling=False");
+            db.Open();
+            return HitEvents() + "|" + Db.Scalar(db, "SELECT length FROM transcripts WHERE path = $path", ("$path", hooked));
+        }
+
+        void Until(Func<bool> condition, string name)
+        {
+            var wait = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    if (condition())
+                    {
+                        return;
+                    }
+                }
+                catch (SqliteException)
+                {
+                    // The detached backfill may still be creating the schema.
+                }
+
+                Check(wait.Elapsed < TimeSpan.FromSeconds(30), name);
+                Thread.Sleep(50);
+            }
+        }
+
         (string Output, string Error) Invoke(int expected, bool explicitPaths, params string[] args)
         {
             var isDll = exe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
@@ -542,6 +604,7 @@ internal static class CliContracts
                 UseShellExecute = false,
                 RedirectStandardError = true,
                 RedirectStandardOutput = true,
+                RedirectStandardInput = stdin != null,
                 WorkingDirectory = root,
             };
             if (isDll)
@@ -559,6 +622,12 @@ internal static class CliContracts
                 start.ArgumentList.Add(arg);
             }
             using var process = Process.Start(start)!;
+            if (stdin != null)
+            {
+                process.StandardInput.Write(stdin);
+                process.StandardInput.Close();
+            }
+
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(180_000))

@@ -71,8 +71,32 @@ internal static class HistoryBackfill
     }
 
     /// <summary>
+    ///     Records one transcript's hits from the turn where the previous read stopped, and stops reading once
+    ///     <see cref="Environment.TickCount64" /> reaches <paramref name="until" />. Paths outside the Claude and Codex
+    ///     transcript roots are ignored.
+    /// </summary>
+    public static void Resume(string store, string database, string path, long until)
+    {
+        var archived = Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Paths.CodexSessions))!, "archived_sessions");
+        var provider =
+            HistoryInput.Relative(Paths.ClaudeProjects, path) != null ? "claude"
+            : HistoryInput.Relative(Paths.CodexSessions, path) != null || HistoryInput.Relative(archived, path) != null ? "codex"
+            : null;
+        if (provider == null)
+        {
+            return;
+        }
+
+        using var log = new HitLog(database);
+        using var transaction = log.BeginBatch();
+        Resume(log, transaction, store, provider, path, false, () => { }, () => Environment.TickCount64 < until);
+        transaction.Commit();
+    }
+
+    /// <summary>
     ///     Records one transcript's hits from the turn where the previous read stopped, unless <paramref name="full" />.
-    ///     The caller's transaction commits the rows and the new position together.
+    ///     The caller's transaction commits the rows and the new position together. Reading stops early when
+    ///     <paramref name="more" /> returns false.
     /// </summary>
     private static (long Added, long Hits, long Repeated) Resume(
         HitLog log,
@@ -81,7 +105,8 @@ internal static class HistoryBackfill
         string provider,
         string path,
         bool full,
-        Action malformed
+        Action malformed,
+        Func<bool>? more = null
     )
     {
         var size = new FileInfo(path).Length;
@@ -100,10 +125,22 @@ internal static class HistoryBackfill
         }
 
         var next = (Length: from, Lines: lines);
-        var counts = ReadFile(log, store, provider, path, malformed, from, lines, compressed ? null : (offset, line) => next = (offset, line));
+        var stopped = false;
+        var counts = ReadFile(
+            log,
+            store,
+            provider,
+            path,
+            malformed,
+            from,
+            lines,
+            compressed ? null : (offset, line) => next = (offset, line),
+            more == null ? null : () => more() || !(stopped = true)
+        );
         if (TailHash(path, next.Length) is { } tail)
         {
-            log.SaveTranscript(path, next.Length, next.Lines, size, tail);
+            // A stopped read saves size -1, which no file matches, so the next read resumes instead of skipping.
+            log.SaveTranscript(path, next.Length, next.Lines, stopped ? -1 : size, tail);
         }
 
         return counts;
@@ -118,7 +155,8 @@ internal static class HistoryBackfill
         Action malformed,
         long from,
         long fromLine,
-        Action<long, long>? turnStarted
+        Action<long, long>? turnStarted,
+        Func<bool>? more = null
     )
     {
         long added = 0,
@@ -181,7 +219,7 @@ internal static class HistoryBackfill
             (offset, _) =>
             {
                 start = offset;
-                return true;
+                return more?.Invoke() ?? true;
             }
         );
         return (added, hits, repeated);
