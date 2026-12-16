@@ -128,7 +128,7 @@ internal static class DocIndex
             }
         }
 
-        var model = SearchDatabase.Setting(c, "model");
+        var model = SearchDatabase.ModelName(c);
         foreach (var info in list)
         {
             if (
@@ -263,11 +263,11 @@ internal static class DocIndex
         int changed = 0,
             unchanged = 0,
             passages = 0;
-        foreach (var file in Discover(folder))
+        foreach (var info in Discover(folder))
         {
+            var file = info.FullName;
             var relative = Path.GetRelativePath(folder, file).Replace('\\', '/');
             present.Add(relative);
-            var info = new FileInfo(file);
             var lastWrite = info.LastWriteTimeUtc.ToString("o");
             known.TryGetValue(relative, out var old);
             if (!rebuild && old.Id != 0 && old.Length == info.Length && old.LastWrite == lastWrite)
@@ -401,13 +401,13 @@ internal static class DocIndex
         );
     }
 
-    private static IEnumerable<string> Discover(string folder)
+    private static IEnumerable<FileInfo> Discover(string folder)
     {
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
-        return Directory
-            .EnumerateFiles(folder, "*.md", options)
-            .Where(f => !Path.GetRelativePath(folder, f).Split(Path.DirectorySeparatorChar).Any(part => part.StartsWith('.')))
-            .OrderBy(f => f, Paths.Comparer);
+        return new DirectoryInfo(folder)
+            .EnumerateFiles("*.md", options)
+            .Where(f => !Path.GetRelativePath(folder, f.FullName).Split(Path.DirectorySeparatorChar).Any(part => part.StartsWith('.')))
+            .OrderBy(f => f.FullName, Paths.Comparer);
     }
 
     private static string Hash(DocPassage p)

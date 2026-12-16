@@ -48,6 +48,22 @@ internal static class RetrievalContracts
             "memory fusion keeps the vector payload and ordered leg scores"
         );
 
+        using (var db = SearchDatabase.Open(root, true))
+        {
+            var hash = SearchDatabase.MemoryFtsHash(db);
+            var ids = MemoryVectors.Ids(db);
+            using (var transaction = db.BeginTransaction())
+            {
+                MemoryTextIndex.Write(db, [ids[1], ids[0]], [("first title", ""), ("old title", "claimdate")]);
+                Check(ClaimRow() == ids[0], "same text follows the reassigned memory ids");
+                transaction.Rollback();
+            }
+
+            Check(ClaimRow() == ids[1] && SearchDatabase.MemoryFtsHash(db) == hash, "FTS and its fingerprint roll back together");
+
+            long ClaimRow() => (long)Db.Scalar(db, "SELECT rowid FROM memory_fts WHERE memory_fts MATCH 'claimdate'")!;
+        }
+
         Write(null, Item("z.md", "same", "first stored", .9f), Item("a.md", "tie", "second stored", .9f));
         Check(
             Index.Hits(root, spec, "claimdate", 1, embedders)!.Single().Item.File == "z.md" && Index.Stats(root, spec) == (2, spec.Name, 2L * spec.Dim),
@@ -94,36 +110,21 @@ internal static class RetrievalContracts
 
         void Write(List<(string Title, string Body)>? text, params IndexItem[] items)
         {
-            foreach (var item in items)
-            {
-                var score = item.Vec[0];
-                item.Vec = Vector(spec, score);
-                item.Vec[1] = MathF.Sqrt(1 - score * score);
-            }
-
             using var db = SearchDatabase.Open(root, true);
-            MemoryVectors.Replace(
-                db,
-                spec,
-                new IndexFile
-                {
-                    Model = spec.Name,
-                    Dim = spec.Dim,
-                    Items = [.. items],
-                },
-                text
-            );
+            MemoryVectors.Replace(db, spec, items, text);
         }
 
-        static IndexItem Item(string file, string hash, string title, float score)
+        IndexItem Item(string file, string hash, string title, float score)
         {
+            var vector = Vector(spec, score);
+            vector[1] = MathF.Sqrt(1 - score * score);
             return new IndexItem
             {
                 File = file,
                 Line = 7,
                 Title = title,
                 TextHash = hash,
-                Vec = [score],
+                Vec = SqliteVectors.Quantize(vector),
             };
         }
     }

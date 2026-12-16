@@ -129,6 +129,15 @@ internal static class CliContracts
         Check(Rows("bread", "--memories", "-k", "30").All(hit => hit.GetProperty("theme").GetString() != "codex"), "Claude-only index omits Codex memory");
         var unchanged = Invoke(0, true, "index", "--sources", "claude").Error;
         Check(unchanged.Contains("read 0 file(s)") && !unchanged.Contains("rebuilding"), "unchanged source filter preserves state");
+        using (var db = new SqliteConnection($"Data Source={Path.Combine(store, ".memfind", "memfind.db")};Pooling=False"))
+        {
+            db.Open();
+            Db.Exec(db, "DELETE FROM settings WHERE key = 'sources'");
+        }
+
+        Call(0, "index", "--chats-only", "--sources", "claude");
+        CheckCount("transcripts", 2);
+        CheckCount("chatItems", 2);
         Call(0, "index", "--sources", "claude,codex");
         CheckCount("chatItems", 5);
         CheckCount("memories", 4);
@@ -275,6 +284,97 @@ internal static class CliContracts
 
         Console.WriteLine("PASS: prompt hook through the serve host, local fallback and schema migration");
 
+        var relay = Path.Combine(Path.GetDirectoryName(exe)!, "memfind-hook.exe");
+        if (OperatingSystem.IsWindows() && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(relay))
+        {
+            VerifyWindowsHook();
+        }
+
+        void VerifyWindowsHook()
+        {
+            // Configure a private copy. Never overwrite an installed hook's profile or use its host.
+            var app = Folder("hook Ω");
+            var cli = Path.Combine(app, "memfind.exe");
+            var client = Path.Combine(app, "memfind-hook.exe");
+            var profile = Path.Combine(app, "memfind-hook.bin");
+            var source = Path.GetDirectoryName(exe)!;
+            File.Copy(relay, client);
+            File.Copy(exe, cli);
+            foreach (var dll in new[] { "onnxruntime.dll", "e_sqlite3.dll", "sqlite-vector/vector.dll" })
+            {
+                var copy = Path.Combine(app, dll);
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(Path.Combine(source, dll), copy);
+            }
+
+            const string prompt = "How should I deploy Kubernetes containers with readiness probes?";
+            Check(Hook(prompt, true, client) == "", "unconfigured relay leaves the prompt alone");
+            var configure = new ProcessStartInfo(cli)
+            {
+                UseShellExecute = false,
+                ArgumentList = { "configure-hook", "--store", store, "--threads", "2", "--budget-ms", "20000" },
+            };
+            using (var process = Process.Start(configure)!)
+            {
+                Check(process.WaitForExit(10000) && process.ExitCode == 0 && File.Exists(profile), "configure the Windows hook");
+            }
+
+            var config = File.ReadAllBytes(profile);
+            const int headerSize = 4 + sizeof(int) + 29 + sizeof(bool); // MFH1, budget, serialized search options, CLI-only flag
+            var pipe = Encoding.Unicode.GetString(config.AsSpan(headerSize)).Split('\0')[0];
+            var name = Path.GetFileName(pipe);
+            foreach (var hang in new[] { false, true })
+            {
+                using var stub = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+                var connected = stub.WaitForConnectionAsync();
+                var result = Task.Run(() => Hook(prompt, true, client));
+                Check(connected.Wait(5000), "relay connected to the configured pipe");
+                using var reader = new BinaryReader(stub, Encoding.UTF8, true);
+                Check(reader.ReadInt32() == -1, "context request");
+                // Read the whole frame before replying. A synchronous client can still be blocked in WriteFile.
+                var size = reader.ReadInt32();
+                var frame = reader.ReadBytes(size);
+                using var body = new BinaryReader(new MemoryStream(frame));
+                Check(frame.Length == size && body.ReadString().Contains(prompt), "relay sends the input event");
+                if (!hang)
+                {
+                    stub.Write([10, 0, 0, 0, 1]);
+                    stub.Disconnect();
+                }
+
+                Check(result.Wait(4000) && result.Result == "", "a stalled or partial reply leaves stdout empty");
+            }
+
+            var started = DateTime.Now;
+            try
+            {
+                var expected = Hook(prompt, false);
+                Check(
+                    expected.Length > 0 && Hook(prompt, true, client) == expected && File.ReadLines(hookLog).Last().Contains("gemma=started("),
+                    "cold relay starts the host"
+                );
+                Check(SpinWait.SpinUntil(() => Directory.GetFiles(@"\\.\pipe\", name).Length > 0, 10000), "relay host ready");
+                var lines = File.ReadAllLines(hookLog).Length;
+                Check(Hook(prompt, true, client) == expected && Hook("too short", true, client) == "", "warm relay matches the original hook");
+                Check(File.ReadAllLines(hookLog).Length == lines, "warm relay bypasses the CLI");
+                Check(Hook(prompt, false, client) == expected && File.ReadAllLines(hookLog).Length == lines + 1, "MEMFIND_HOOK_HOST=off uses local fallback");
+
+                configure.ArgumentList.Add("--fts-weight");
+                configure.ArgumentList.Add("0.75");
+                using var process = Process.Start(configure)!;
+                Check(process.WaitForExit(10000) && process.ExitCode == 0, "replace the profile");
+                Check(Hook(prompt, true, client) == expected && File.ReadAllLines(hookLog).Length == lines + 2, "custom weight uses the CLI fallback");
+            }
+            finally
+            {
+                StopHosts(cli, started);
+            }
+
+            File.WriteAllBytes(profile, config[..10]);
+            Check(Hook(prompt, true, client) == "", "truncated hook profile leaves stdout empty");
+            Console.WriteLine("PASS: Windows Rust hook, cold start, direct pipe, local fallback and timeouts");
+        }
+
         string Folder(string path) => Directory.CreateDirectory(Path.Combine(root, path)).FullName;
         void CheckCount(string name, int expected) => Check(Rows("stats").Single().GetProperty(name).GetInt32() == expected, name);
         JsonElement[] Rows(params string[] args) => ReadRows(Invoke(0, true, [.. args, "--json"]).Output);
@@ -290,10 +390,10 @@ internal static class CliContracts
                 }
                 : null;
 
-        string Hook(string prompt, bool host)
+        string Hook(string prompt, bool host, string? client = null)
         {
-            var isDll = exe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
-            var start = new ProcessStartInfo(isDll ? Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet" : exe)
+            var isDll = client is null && exe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            var start = new ProcessStartInfo(isDll ? Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet" : client ?? exe)
             {
                 UseShellExecute = false,
                 RedirectStandardInput = true,
@@ -306,9 +406,12 @@ internal static class CliContracts
                 start.ArgumentList.Add(exe);
             }
 
-            foreach (var arg in new[] { "context-hook", "--store", store, "--threads", "2", "--budget-ms", "20000" })
+            if (client is null)
             {
-                start.ArgumentList.Add(arg);
+                foreach (var arg in new[] { "context-hook", "--store", store, "--threads", "2", "--budget-ms", "20000" })
+                {
+                    start.ArgumentList.Add(arg);
+                }
             }
 
             start.Environment["MEMFIND_HOOK_LOG"] = hookLog;

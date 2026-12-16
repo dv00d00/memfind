@@ -79,6 +79,7 @@ Source transcripts and memories are read only; indexes are written only under th
 | `memfind <query words...> --docs` | Search every document collection (passages, with source URL and capture date) |
 | `memfind <query words...> --collection <name>` | Search one collection |
 | `memfind context-hook` | Claude Code / Codex UserPromptSubmit hook, JSON on stdin/stdout |
+| `memfind configure-hook` | Save the Windows Rust hook profile beside the published CLI |
 | `memfind serve` | Keep a model loaded for one store. `context-hook` starts a host on demand. Windows clients can also search chats over a separate named pipe. |
 | `memfind --help` | Usage |
 
@@ -369,8 +370,9 @@ also match the line anchor. A turn with no recorded display has unknown exposure
 ## Prompt context hook (Claude Code and Codex)
 
 `memfind context-hook` is the `UserPromptSubmit` hook for both Claude Code and
-Codex. It reads the hook event on stdin, searches the existing memory and chat
-indexes in-process and writes one JSON object,
+Codex. It reads the hook event on stdin and asks the resident host to search the
+existing memory and chat indexes. On a cold start it starts the host and runs
+the search locally. A successful match writes one JSON object,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`.
 It uses the `--model` value given on its command line, `gemma`, the default.
 
@@ -451,6 +453,33 @@ Prepare indexes separately with `memfind index` (or start with
 
 Hook checks: `dotnet run -c Release --project tests/HookContracts/HookContracts.csproj`
 (native contract checks and a real worker that runs out its budget; no Python).
+
+### Windows x64 fast hook
+
+The small Rust client sends the event directly to the resident host over a
+same-user named pipe. When the host is absent, the client passes stdin to
+`memfind context-hook`. The host still exits after 30 idle minutes by default.
+A stalled host or an incomplete reply leaves the prompt unchanged.
+
+From the repository root with the Rust MSVC toolchain installed, publish to a
+writable directory and configure the hook as the user who will run it.
+
+```powershell
+dotnet publish dotnet/memfind.csproj -c Release -r win-x64 -o .\bin\memfind
+cargo build --manifest-path rust/Cargo.toml --locked --release
+Copy-Item .\rust\target\release\memfind-hook.exe .\bin\memfind\
+.\bin\memfind\memfind.exe configure-hook --store "C:\path to\memory" --model gemma --threads 4
+```
+
+Use the absolute path to `memfind-hook.exe` as the hook command above with no
+arguments. Keep both executables and `memfind-hook.bin` together. Each directory
+holds one profile. Run `configure-hook` again after updating the CLI or model
+files, switching users or changing hook options. A missing profile produces
+no output. `MEMFIND_HOOK_HOST=off` or a custom `--fts-weight` routes requests
+through the CLI.
+
+Run the Windows integration tests against the published pair with
+`dotnet run -c Release --project tests/HookContracts -- --cli .\bin\memfind\memfind.exe`.
 
 ## Claude SessionStart hook
 

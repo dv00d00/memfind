@@ -24,8 +24,8 @@ internal static class IndexStats
             writer.WriteString("memoryModel"u8, main.MemoryModel);
             writer.WriteNumber("chatItems"u8, main.ChatItems);
             writer.WriteNumber("transcripts"u8, main.Transcripts);
-            writer.WriteString("chatModel"u8, main.State.Model);
-            writer.WriteBoolean("includeAgents"u8, main.State.IncludeAgents);
+            writer.WriteString("chatModel"u8, main.ChatModel);
+            writer.WriteBoolean("includeAgents"u8, main.IncludeAgents);
             writer.WriteNumber("metaVersion"u8, SearchDatabase.SchemaVersion);
             writer.WriteNumber("vecBytes"u8, main.VecSize);
             writer.WriteNumber("metaBytes"u8, 0);
@@ -48,7 +48,7 @@ internal static class IndexStats
                 writer.WriteString("memoryModel"u8, c.MemoryModel);
                 writer.WriteNumber("chatItems"u8, c.ChatItems);
                 writer.WriteNumber("transcripts"u8, c.Transcripts);
-                writer.WriteString("chatModel"u8, c.State.Model);
+                writer.WriteString("chatModel"u8, c.ChatModel);
                 writer.WriteNumber("vecBytes"u8, c.VecSize);
                 writer.WriteEndObject();
             }
@@ -71,9 +71,9 @@ internal static class IndexStats
         Console.WriteLine($"store          {store}");
         Console.WriteLine($"memories       {main.Memories} items, {main.MemoryBytes / 1024} KB, model {main.MemoryModel}");
         Console.WriteLine(
-            $"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.State.Model.Length == 0 ? "(none)" : main.State.Model)}, meta v{SearchDatabase.SchemaVersion}"
+            $"chats          {main.ChatItems} items from {main.Transcripts} transcripts, model {(main.ChatModel.Length == 0 ? "(none)" : main.ChatModel)}, meta v{SearchDatabase.SchemaVersion}"
         );
-        Console.WriteLine($"               agents {(main.State.IncludeAgents ? "included" : "skipped")}");
+        Console.WriteLine($"               agents {(main.IncludeAgents ? "included" : "skipped")}");
         Console.WriteLine($"chat vectors   {main.VecSize / 1048576} MB");
 
         foreach (var c in counts)
@@ -102,10 +102,19 @@ internal static class IndexStats
     private static Counts Count(string store, ModelSpec spec)
     {
         var (memories, model, bytes) = Index.Stats(store, spec);
-        var (chatItems, vecBytes) = ChatIndex.Stats(store, spec);
-        var state = ChatIndex.LoadState(store, spec);
-        return new Counts(spec, bytes, memories, model, state, vecBytes, chatItems, state.Files.Count);
+        var (chatItems, vecBytes, transcripts, chatModel, includeAgents) = ChatIndex.Stats(store, spec);
+        return new Counts(spec, bytes, memories, model, chatModel, includeAgents, vecBytes, chatItems, transcripts);
     }
 
-    private sealed record Counts(ModelSpec Spec, long MemoryBytes, int Memories, string MemoryModel, ChatState State, long VecSize, long ChatItems, int Transcripts);
+    private sealed record Counts(
+        ModelSpec Spec,
+        long MemoryBytes,
+        int Memories,
+        string MemoryModel,
+        string ChatModel,
+        bool IncludeAgents,
+        long VecSize,
+        long ChatItems,
+        long Transcripts
+    );
 }

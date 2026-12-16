@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using MemFind.Search;
 using Microsoft.Data.Sqlite;
 
@@ -22,12 +24,37 @@ internal static class MemoryTextIndex
         return docs.Select(doc => (doc.Text, doc.Line > 0 ? doc.Description : Body(Path.Combine(root, doc.File)))).ToList();
     }
 
-    /// <summary>Rewrites the full text, row i keyed by memories.id <paramref name="ids" />[i]; in the caller's transaction.</summary>
+    // Include row ids and field lengths so a new assignment of the same text cannot reuse old FTS rows.
+    private static string Fingerprint(IReadOnlyList<long> ids, IReadOnlyList<(string Title, string Body)> text)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<long> header = stackalloc long[3];
+        for (var i = 0; i < text.Count; i++)
+        {
+            var (title, body) = text[i];
+            header[0] = ids[i];
+            header[1] = title.Length;
+            header[2] = body.Length;
+            hash.AppendData(MemoryMarshal.AsBytes(header));
+            hash.AppendData(MemoryMarshal.AsBytes(title.AsSpan()));
+            hash.AppendData(MemoryMarshal.AsBytes(body.AsSpan()));
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    /// <summary>Updates changed full text in the caller's transaction. Row i is keyed by memories.id <paramref name="ids" />[i].</summary>
     public static void Write(SqliteConnection c, IReadOnlyList<long> ids, IReadOnlyList<(string Title, string Body)> text)
     {
         if (text.Count > 0 && text.Count != ids.Count)
         {
             throw new ArgumentException("Memory full text differs from the memory count", nameof(text));
+        }
+
+        var fingerprint = Fingerprint(ids, text);
+        if (SearchDatabase.MemoryFtsHash(c) == fingerprint && (long)Db.Scalar(c, "SELECT count(*) FROM memory_fts")! == text.Count)
+        {
+            return;
         }
 
         Db.Exec(c, "INSERT INTO memory_fts(memory_fts) VALUES ('delete-all')");
@@ -39,6 +66,8 @@ internal static class MemoryTextIndex
             fts.Parameters["$b"].Value = text[i].Body;
             fts.ExecuteNonQuery();
         }
+
+        SearchDatabase.SetMemoryFtsHash(c, fingerprint);
     }
 
     private static string Body(string path)

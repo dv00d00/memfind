@@ -5,6 +5,7 @@ namespace MemFind.Usage;
 internal sealed class HitLog : IDisposable
 {
     private readonly SqliteConnection db;
+    private SqliteCommand? transcript;
 
     public HitLog(string path)
     {
@@ -32,6 +33,7 @@ internal sealed class HitLog : IDisposable
 
     public void Dispose()
     {
+        transcript?.Dispose();
         db.Dispose();
     }
 
@@ -60,9 +62,11 @@ internal sealed class HitLog : IDisposable
         transaction.Commit();
     }
 
-    public (long Length, long Lines, long FileSize, byte[] TailHash)? Transcript(string path)
+    public (long Length, long Lines, long FileSize, byte[] TailHash)? Transcript(string path, SqliteTransaction transaction)
     {
-        using var command = Db.Command(db, "SELECT length, lines, file_size, tail_hash FROM transcripts WHERE path = $path", ("$path", path));
+        var command = transcript ??= Db.Command(db, "SELECT length, lines, file_size, tail_hash FROM transcripts WHERE path = $path", ("$path", path));
+        command.Transaction = transaction;
+        command.Parameters["$path"].Value = path;
         using var reader = command.ExecuteReader();
         return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), (byte[])reader.GetValue(3)) : null;
     }

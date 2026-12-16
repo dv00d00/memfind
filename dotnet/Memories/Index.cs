@@ -58,14 +58,17 @@ internal static class Index
         SearchDatabase.UseModel(db, spec);
         var persisted = MemoryVectors.Load(db, spec);
         var fullText = MemoryTextIndex.Text(root, docs);
-        var reusable = BuildReusable(persisted ?? LoadLegacy(PathFor(root, spec)), spec);
+        var reusable = BuildReusable(persisted, root, spec);
 
         var items = new List<IndexItem>(docs.Count);
-        var pending = new List<(int Index, string Text)>();
+        var pending = new List<int>();
 
-        foreach (var doc in docs)
+        for (var i = 0; i < docs.Count; i++)
         {
-            var hash = HashText(doc.Text);
+            var doc = docs[i];
+            // The FTS title is also the input to the embedding model.
+            var text = fullText[i].Title;
+            var hash = HashText(text);
             var item = new IndexItem
             {
                 File = doc.File,
@@ -77,13 +80,13 @@ internal static class Index
                 TextHash = hash,
             };
 
-            if (reusable is not null && reusable.TryGetValue((doc.File, hash), out var reused))
+            if (reusable.TryGetValue((doc.File, hash), out var reused))
             {
-                item.Vec = reused.Vec;
+                item.Vec = reused;
             }
             else
             {
-                pending.Add((items.Count, doc.Text));
+                pending.Add(i);
             }
 
             items.Add(item);
@@ -97,9 +100,10 @@ internal static class Index
             long characters = 0;
             long reportedCharacters = 0;
             var embedded = 0;
-            foreach (var (i, text) in pending)
+            foreach (var i in pending)
             {
-                items[i].Vec = embedder.EmbedDocument(text);
+                var text = fullText[i].Title;
+                items[i].Vec = SqliteVectors.Quantize(embedder.EmbedDocument(text));
                 characters += text.Length;
                 embedded++;
                 if (embed.Elapsed - reportedAt >= TimeSpan.FromSeconds(10) || embedded == pending.Count)
@@ -114,7 +118,7 @@ internal static class Index
             }
         }
 
-        if (pending.Count == 0 && persisted is not null && SameItems(persisted.Items, items))
+        if (pending.Count == 0 && persisted is not null && SameItems(persisted, items))
         {
             // A note's body is full text only, so it can change while every item stays the same.
             using (var transaction = db.BeginTransaction())
@@ -128,15 +132,7 @@ internal static class Index
             return 0;
         }
 
-        var index = new IndexFile
-        {
-            Model = spec.Name,
-            Dim = spec.Dim,
-            BuiltAt = DateTime.UtcNow.ToString("o"),
-            Items = items,
-        };
-
-        MemoryVectors.Replace(db, spec, index, fullText);
+        MemoryVectors.Replace(db, spec, items, fullText);
 
         sw.Stop();
         Console.Error.WriteLine(
@@ -145,41 +141,52 @@ internal static class Index
         return 0;
     }
 
-    private static IndexFile? LoadLegacy(string path)
+    private static Dictionary<(string File, string Hash), byte[]> BuildReusable(List<IndexItem>? persisted, string root, ModelSpec spec)
     {
+        if (persisted is not null)
+        {
+            var map = new Dictionary<(string, string), byte[]>(persisted.Count);
+            foreach (var item in persisted)
+            {
+                if (item.TextHash.Length > 0 && item.Vec.Length == spec.Dim)
+                {
+                    map.TryAdd((item.File, item.TextHash), item.Vec);
+                }
+            }
+
+            return map;
+        }
+
+        var path = PathFor(root, spec);
         if (!File.Exists(path))
         {
-            return null;
+            return [];
         }
 
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile);
+            using var stream = File.OpenRead(path);
+            var legacy = JsonSerializer.Deserialize(stream, Ctx.Default.IndexFile);
+            if (legacy is null || legacy.Model != spec.Name || legacy.Dim != spec.Dim)
+            {
+                return [];
+            }
+
+            var map = new Dictionary<(string, string), byte[]>(legacy.Items.Count);
+            foreach (var item in legacy.Items)
+            {
+                if (item.TextHash.Length > 0 && item.Vec.Length == spec.Dim)
+                {
+                    map.TryAdd((item.File, item.TextHash), SqliteVectors.Quantize(item.Vec));
+                }
+            }
+
+            return map;
         }
         catch
         {
-            return null;
+            return [];
         }
-    }
-
-    /// <summary>Old items keyed by (File, TextHash); items missing textHash (old format) never match.</summary>
-    private static Dictionary<(string File, string Hash), IndexItem>? BuildReusable(IndexFile? old, ModelSpec spec)
-    {
-        if (old is null || old.Model != spec.Name || old.Dim != spec.Dim)
-        {
-            return null;
-        }
-
-        var map = new Dictionary<(string, string), IndexItem>();
-        foreach (var item in old.Items)
-        {
-            if (item.TextHash.Length > 0 && item.Vec.Length == spec.Dim)
-            {
-                map.TryAdd((item.File, item.TextHash), item);
-            }
-        }
-
-        return map;
     }
 
     private static bool SameItems(List<IndexItem> a, List<IndexItem> b)

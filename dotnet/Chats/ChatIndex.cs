@@ -15,31 +15,20 @@ internal static class ChatIndex
     /// <summary>Candidates the prefix scan passes to the full-vector ranking.</summary>
     private const int Candidates = 200;
 
-    public static ChatState LoadState(string root, ModelSpec spec)
+    public static bool IncludesAgents(string root, ModelSpec spec)
     {
         if (!SearchDatabase.Exists(root))
         {
-            return new ChatState();
+            return false;
         }
 
         using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
-        return SearchDatabase.Ready(db) ? LoadState(db, spec) : new ChatState();
+        return SearchDatabase.Ready(db) && SearchDatabase.HasModel(db, spec) && SearchDatabase.ChatSettings(db)?.IncludeAgents == true;
     }
 
-    private static ChatState LoadState(SqliteConnection db, ModelSpec spec)
+    internal static Dictionary<string, ChatFileState> LoadFiles(SqliteConnection db)
     {
-        if (!SearchDatabase.HasModel(db, spec) || SearchDatabase.Setting(db, "include_agents") is not { } agents || SearchDatabase.Setting(db, "sources") is not { } sources)
-        {
-            return new ChatState();
-        }
-
-        var state = new ChatState
-        {
-            Model = spec.Name,
-            Dim = spec.Dim,
-            IncludeAgents = agents == "1",
-            Sources = (TranscriptSources)int.Parse(sources),
-        };
+        var known = new Dictionary<string, ChatFileState>(Paths.Comparer);
         using var files = Db.Command(
             db,
             """
@@ -50,21 +39,14 @@ internal static class ChatIndex
         using var rows = files.ExecuteReader();
         while (rows.Read())
         {
-            state.Files.Add(
-                new ChatFileState(
-                    rows.GetInt64(0),
-                    rows.GetString(1),
-                    rows.GetInt64(2),
-                    rows.GetInt64(3),
-                    rows.GetInt64(4),
-                    rows.GetString(5),
-                    (byte[])rows.GetValue(6),
-                    rows.GetInt32(7)
-                )
+            var path = rows.GetString(1);
+            known.Add(
+                path,
+                new ChatFileState(rows.GetInt64(0), path, rows.GetInt64(2), rows.GetInt64(3), rows.GetInt64(4), rows.GetString(5), (byte[])rows.GetValue(6), rows.GetInt32(7))
             );
         }
 
-        return state;
+        return known;
     }
 
     public static bool Ready(string root, ModelSpec spec)
@@ -83,21 +65,26 @@ internal static class ChatIndex
         return SearchDatabase.Ready(db) && SearchDatabase.HasModel(db, spec) && (long)Db.Scalar(db, "SELECT EXISTS (SELECT 1 FROM chat_files WHERE items_count > 0)")! != 0;
     }
 
-    public static (long Items, long VectorBytes) Stats(string root, ModelSpec spec)
+    public static (long Items, long VectorBytes, long Transcripts, string Model, bool IncludeAgents) Stats(string root, ModelSpec spec)
     {
         if (!SearchDatabase.Exists(root))
         {
-            return (0, 0);
+            return (0, 0, 0, "", false);
         }
 
         using var db = SearchDatabase.Open(root, false, ReaderBusyMs);
         if (!SearchDatabase.Ready(db) || !SearchDatabase.HasModel(db, spec))
         {
-            return (0, 0);
+            return (0, 0, 0, "", false);
         }
 
-        var items = (long)Db.Scalar(db, "SELECT COALESCE(SUM(items_count), 0) FROM chat_files")!;
-        return (items, items * spec.Dim);
+        var settings = SearchDatabase.ChatSettings(db);
+        using var counts = Db.Command(db, "SELECT COALESCE(SUM(items_count), 0), COUNT(*) FROM chat_files");
+        using var row = counts.ExecuteReader();
+        row.Read();
+        var items = row.GetInt64(0);
+        var vectorBytes = items * spec.Dim;
+        return settings is { } configured ? (items, vectorBytes, row.GetInt64(1), spec.Name, configured.IncludeAgents) : (items, vectorBytes, 0, "", false);
     }
 
     public static int Build(string root, bool rebuild, bool includeAgents, TranscriptSources sources, ModelSpec spec, bool gpu)
@@ -122,14 +109,16 @@ internal static class ChatIndex
         var total = Stopwatch.StartNew();
         using var db = SearchDatabase.Open(root, true);
         SearchDatabase.UseModel(db, spec);
-        var state = LoadState(db, spec);
-        if (state.Model.Length > 0 && (state.Dim != spec.Dim || state.IncludeAgents != includeAgents || state.Sources != sources))
+        var settings = SearchDatabase.ChatSettings(db);
+        if (settings is { } saved && saved != (includeAgents, sources))
         {
-            Console.Error.WriteLine($"chats index was built with model={state.Model} includeAgents={state.IncludeAgents} " + $"sources={state.Sources} — rebuilding");
+            Console.Error.WriteLine($"chats index was built with model={spec.Name} includeAgents={saved.IncludeAgents} sources={saved.Sources} — rebuilding");
             rebuild = true;
         }
 
-        var known = rebuild ? new Dictionary<string, ChatFileState>(Paths.Comparer) : state.Files.ToDictionary(file => file.Path, Paths.Comparer);
+        // Lost settings can leave rows whose paths would conflict with fresh inserts.
+        rebuild |= settings is null;
+        var known = rebuild ? new Dictionary<string, ChatFileState>(Paths.Comparer) : LoadFiles(db);
         var files = roots
             .SelectMany(path => TranscriptFiles.Discover(path, includeAgents))
             .Select(Path.GetFullPath)
@@ -186,7 +175,7 @@ internal static class ChatIndex
             vectors = Embed(embedder!, spec, items);
         }
 
-        if (rebuild || state.Model.Length == 0 || results.Length > 0 || removed.Count > 0)
+        if (rebuild || results.Length > 0 || removed.Count > 0)
         {
             Publish(db, spec, includeAgents, sources, rebuild, removed, results, vectors);
             Db.Exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
@@ -397,8 +386,7 @@ internal static class ChatIndex
             Db.Exec(db, "DELETE FROM chat_files WHERE id = $id", ("$id", id));
         }
 
-        SearchDatabase.Set(db, "include_agents", includeAgents ? "1" : "0");
-        SearchDatabase.Set(db, "sources", ((int)sources).ToString());
+        SearchDatabase.SetChatSettings(db, includeAgents, sources);
 
         using var insert = Db.Command(
             db,

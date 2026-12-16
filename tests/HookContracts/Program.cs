@@ -674,30 +674,29 @@ static void MetadataContracts(string root)
         Check(docs.Where(doc => doc.File == chunked).All(doc => doc.Timestamp == date), "all chunks share the file mtime");
         // A legacy index with valid vectors but no ts must migrate without loading a model.
         var spec = ModelSpec.Gemma;
-        var legacy = new IndexFile
+        var legacyVector = Enumerable.Repeat(.125f, spec.Dim).ToArray();
+        legacyVector[1] = -.25f;
+        var legacy = new
         {
-            Model = spec.Name,
-            Dim = spec.Dim,
-            Items = docs.Select(doc => new IndexItem
-                {
-                    File = doc.File,
-                    Line = doc.Line,
-                    Theme = doc.Theme,
-                    Title = doc.Title,
-                    Description = doc.Description,
-                    TextHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(doc.Text))),
-                    Vec = Enumerable.Repeat(.125f, spec.Dim).ToArray(),
-                })
-                .ToList(),
+            model = spec.Name,
+            dim = spec.Dim,
+            items = docs.Select(doc => new
+            {
+                file = doc.File,
+                line = doc.Line,
+                theme = doc.Theme,
+                title = doc.Title,
+                description = doc.Description,
+                textHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(doc.Text))),
+                vec = legacyVector,
+            }),
         };
         var path = Index.PathFor(store, spec);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        // Actually omit the new field, rather than only serializing it as null.
-        File.WriteAllText(path, JsonSerializer.Serialize(legacy, Ctx.Default.IndexFile).Replace("\"ts\":null,", ""));
-        Check(JsonSerializer.Deserialize(File.ReadAllText(path), Ctx.Default.IndexFile)!.Items.All(item => item.Timestamp is null), "legacy index remains readable");
+        File.WriteAllText(path, JsonSerializer.Serialize(legacy));
         Check(Index.Build(store, spec, false, TranscriptSources.All) == 0, "legacy metadata migration");
         using var db = SearchDatabase.Open(store, false);
-        var vector = SqliteVectors.Quantize(legacy.Items[0].Vec);
+        var vector = SqliteVectors.Quantize(legacyVector);
         Check(Db.Scalar(db, "SELECT count(*) FROM memories WHERE ts IS NOT NULL AND vec=$vec", ("$vec", vector)) is 3L, "migration updates dates and reuses vectors");
         var changed = date.AddDays(-14);
         File.SetLastWriteTimeUtc(chunked, changed.UtcDateTime);
@@ -705,11 +704,15 @@ static void MetadataContracts(string root)
         var updated = (string)Db.Scalar(db, "SELECT ts FROM memories WHERE file=$f", ("$f", chunked))!;
         Check(DateTimeOffset.Parse(updated) == changed, "mtime-only edit persisted");
         Check(Db.Scalar(db, "SELECT count(*) FROM memories WHERE vec=$vec", ("$vec", vector)) is 3L, "mtime never changes embeddings");
+        var version = Db.Scalar(db, "PRAGMA data_version");
         var before = Db.Scalar(db, "SELECT value FROM settings WHERE key = 'built_at'");
         Check(
             Index.Build(store, spec, false, TranscriptSources.All) == 0 && Equals(before, Db.Scalar(db, "SELECT value FROM settings WHERE key = 'built_at'")),
             "unchanged index retains its build date"
         );
+        Check(Equals(version, Db.Scalar(db, "PRAGMA data_version")), "unchanged memory index commits no writes");
+        Db.Exec(db, "DELETE FROM settings WHERE key = 'memory_fts_hash'");
+        Check(Index.Build(store, spec, false, TranscriptSources.All) == 0 && SearchDatabase.MemoryFtsHash(db) is not null, "existing indexes acquire an FTS hash");
         var written = File.GetLastWriteTimeUtc(plain);
         File.AppendAllText(plain, "Zebrafinch body text.\n");
         File.SetLastWriteTimeUtc(plain, written);
@@ -720,6 +723,14 @@ static void MetadataContracts(string root)
             "a body-only edit reaches the full text of an unchanged index"
         );
         Check(Index.Build(store, spec, false, TranscriptSources.Claude) == 0 && Db.Scalar(db, "SELECT count(*) FROM memories") is 1L, "claude-only removes Codex items");
+        Check(Db.Scalar(db, "SELECT count(*) FROM memory_fts") is 1L, "removed memories leave the full-text index");
+        Db.Exec(db, "INSERT INTO memory_fts(memory_fts) VALUES ('delete-all')");
+        Check(
+            Index.Build(store, spec, false, TranscriptSources.Claude) == 0 && MemoryTextIndex.Search(store, "zebrafinch", 5).Count == 1,
+            "missing FTS rows are restored even with a matching hash"
+        );
+        SearchDatabase.UseModel(db, spec with { Name = "changed" });
+        Check(SearchDatabase.MemoryFtsHash(db) is null, "changing the model discards the memory FTS hash");
     }
     finally
     {
