@@ -84,11 +84,15 @@ internal static class SchemaContracts
             }
         }
 
-        using (var search = new SqliteConnection("Data Source=:memory:"))
+        foreach (var version in new[] { 3, 4 })
         {
+            using var search = new SqliteConnection("Data Source=:memory:");
             search.Open();
-            // The schema 4 layout as it was released, with one transcript whose full text and vectors disagree
-            // (b.jsonl) and rows of another model.
+            // Schemas 3 and 4 differ in vector encoding. Both fixtures include another model
+            // and a transcript (b.jsonl) whose full text and vectors disagree.
+            var vector = new byte[ModelSpec.Gemma.Dim];
+            vector[0] = 127;
+            vector[^1] = 129; // -127 as int8
             Db.Exec(
                 search,
                 """
@@ -144,12 +148,12 @@ internal static class SchemaContracts
                 INSERT INTO memory_fts(rowid, title, body) VALUES(5, 'title', 'membody');
                 INSERT INTO collections VALUES('existing', '/old-root', '2026-01-01');
                 INSERT INTO doc_vec(model, passage_id, v) VALUES('other', 3, X'01020304'), ($model, 3, $v);
-                PRAGMA user_version = 4;
                 """,
                 ("$model", ModelSpec.Gemma.Name),
                 ("$dim", ModelSpec.Gemma.Dim),
-                ("$v", new byte[ModelSpec.Gemma.Dim])
+                ("$v", version == 3 ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(SqliteVectors.Widen(vector).AsSpan()).ToArray() : vector)
             );
+            Db.Exec(search, $"PRAGMA user_version = {version}");
             SearchDatabase.PrepareSchema(search);
             string? Rows(string sql) => Db.Scalar(search, sql)?.ToString();
             var checks = new (string Sql, string Expected)[]
@@ -171,6 +175,7 @@ internal static class SchemaContracts
                 ("SELECT group_concat(rowid) FROM chat_fts WHERE chat_fts MATCH 'alpha OR gamma OR beta OR delta'", "10,11"),
                 ("SELECT count(*) FROM settings WHERE key = 'chat_vec_version' AND CAST(value AS INTEGER) >= 0", "1"),
                 ("SELECT group_concat(id || ':' || length(vec)) FROM chat_prefix", $"10:{SearchDatabase.ChatPrefix},11:{SearchDatabase.ChatPrefix}"),
+                ("SELECT count(*) FROM chats WHERE hex(substr(vec,1,1))='7F' AND hex(substr(vec,-1))='81'", "2"),
                 ("SELECT group_concat(id || ':' || file || ':' || title || ':' || length(vec)) FROM memories", $"5:m.md:title:{ModelSpec.Gemma.Dim}"),
                 ("SELECT group_concat(rowid) FROM memory_fts WHERE memory_fts MATCH 'membody'", "5"),
                 ("SELECT group_concat(passage_id || ':' || length(v)) FROM doc_vec", $"3:{ModelSpec.Gemma.Dim}"),
@@ -180,8 +185,26 @@ internal static class SchemaContracts
             {
                 if (Rows(sql) != expected)
                 {
-                    throw new InvalidDataException($"v4 migration: {sql} gave {Rows(sql)}, expected {expected}");
+                    throw new InvalidDataException($"v{version} migration: {sql} gave {Rows(sql)}, expected {expected}");
                 }
+            }
+
+            // Schema 5 has the same full vectors, without the prefix table or its version stamp.
+            Db.Exec(search, "DROP TABLE chat_prefix; DELETE FROM settings WHERE key='chat_vec_version'; PRAGMA user_version = 5");
+            SearchDatabase.PrepareSchema(search);
+            if (
+                !SearchDatabase.Ready(search)
+                || SearchDatabase.ChatStamp(search) is null
+                || Db.Scalar(
+                    search,
+                    "SELECT count(*) FROM chats JOIN chat_prefix USING(id) WHERE chats.vec=$v AND chat_prefix.vec=substr(chats.vec,1,$n)",
+                    ("$v", vector),
+                    ("$n", SearchDatabase.ChatPrefix)
+                )
+                    is not 2L
+            )
+            {
+                throw new InvalidDataException("v5 migration must preserve full vectors and derive matching prefixes.");
             }
         }
         Db.Exec(db, "PRAGMA user_version = 100");
